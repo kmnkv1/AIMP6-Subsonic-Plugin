@@ -1,227 +1,81 @@
 #include "SubsonicOptionsFrame.h"
 
 #include <algorithm>
-#include <vector>
+#include <commctrl.h>
+#include <uxtheme.h>
 
-#include "AimpPlugin.h"
 #include "Diagnostics.h"
-#include "SubsonicClient.h"
 #include "Version.h"
 #include "i18n.h"
 
 extern HMODULE g_moduleHandle;
 
+using L10n::Tr;
+
 namespace {
 
 const wchar_t* kFrameClassName = L"AIMPSubsonicOptionsFrame";
+const wchar_t* kMessageTitle = L"AIMP Subsonic " AIMP_SUBSONIC_VERSION;
 
-constexpr int kIdServerUrl = 1001;
-constexpr int kIdUsername = 1002;
-constexpr int kIdPassword = 1003;
-constexpr int kIdStreamFormat = 1004;
-constexpr int kIdMaxBitRate = 1005;
-constexpr int kIdDebugLogging = 1008;
-constexpr int kIdLibraryPageSize = 1010;
-constexpr int kIdIgnoreTlsCertificateErrors = 1011;
-constexpr int kIdShowPassword = 1012;
-constexpr int kIdTestConnection = 2001;
-
-enum class UiAction {
-    Modified,
-    TestConnection,
-    TogglePassword,
+enum ControlId {
+    kIdEdit = 1001, // every edit box: any change marks the page modified
+    kIdCheck,       // every check box that is a setting
+    kIdShowPassword,
+    kIdStreamFormat,
+    kIdTestConnection,
 };
 
-void EnsureFrameClassRegistered() {
-    static bool registered = false;
-    if (registered) {
-        return;
+std::wstring GetText(HWND hwnd) {
+    std::wstring text(static_cast<size_t>(GetWindowTextLengthW(hwnd)), L'\0');
+    if (!text.empty()) {
+        text.resize(static_cast<size_t>(GetWindowTextW(hwnd, text.data(), static_cast<int>(text.size()) + 1)));
     }
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = SubsonicOptionsFrame::WindowProc;
-    wc.hInstance = g_moduleHandle;
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = kFrameClassName;
-    RegisterClassExW(&wc);
-    registered = true;
+    return text;
 }
 
-void ApplyDefaultFont(HWND hwnd) {
-    if (hwnd) {
-        SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-    }
+std::wstring Trimmed(std::wstring text) {
+    const auto isSpace = [](wchar_t ch) { return ch == L' ' || ch == L'\t'; };
+    text.erase(text.begin(), std::find_if_not(text.begin(), text.end(), isSpace));
+    text.erase(std::find_if_not(text.rbegin(), text.rend(), isSpace).base(), text.end());
+    return text;
 }
 
-TAIMPUIControlPlacement Placement(int x, int y, int width, int height) {
-    TAIMPUIControlPlacement placement{};
-    placement.Alignment = ualNone;
-    placement.Bounds = RECT{ x, y, x + width, y + height };
-    placement.Anchors = RECT{ 1, 1, 0, 0 };
-    return placement;
-}
+// AIMP's dialog handles Tab before a plain Win32 control sees it and jumps straight to its own
+// buttons. This hook on the UI thread moves the focus inside the page first; past the last
+// control (or before the first) the key goes to AIMP as usual.
+HWND g_tabHost = nullptr;
+HHOOK g_tabHook = nullptr;
 
-TAIMPUIControlPlacement ClientPlacement(int margin = 0) {
-    TAIMPUIControlPlacement placement{};
-    placement.Alignment = ualClient;
-    placement.AlignmentMargins = RECT{ margin, margin, margin, margin };
-    return placement;
-}
-
-void MoveControl(HWND hwnd, int x, int y, int width, int height) {
-    if (hwnd) {
-        MoveWindow(hwnd, x, y, width, height, TRUE);
-    }
-}
-
-bool IsEditChange(WPARAM wParam) {
-    const WORD code = HIWORD(wParam);
-    return code == EN_CHANGE;
-}
-
-bool IsTrackedEdit(WORD id) {
-    switch (id) {
-    case kIdServerUrl:
-    case kIdUsername:
-    case kIdPassword:
-    case kIdStreamFormat:
-    case kIdMaxBitRate:
-    case kIdLibraryPageSize:
-        return true;
-    default:
-        return false;
-    }
-}
-
-int ParseIntOr(const std::wstring& value, int fallback) {
-    if (value.empty()) {
-        return fallback;
-    }
-    wchar_t* end = nullptr;
-    const long parsed = std::wcstol(value.c_str(), &end, 10);
-    return parsed > 0 ? static_cast<int>(parsed) : fallback;
-}
-
-void NormalizeUiConfig(SubsonicConfig& config) {
-    while (!config.serverUrl.empty() && config.serverUrl.back() == L'/') {
-        config.serverUrl.pop_back();
-    }
-    if (config.streamFormat.empty()) {
-        config.streamFormat = L"mp3";
-    }
-    if (config.maxBitRate <= 0) {
-        config.maxBitRate = 320;
-    }
-    if (config.libraryPageSize <= 0) {
-        config.libraryPageSize = 500;
-    }
-    if (config.libraryPageSize > 500) {
-        config.libraryPageSize = 500;
-    }
-}
-
-bool SameOptionsConfig(const SubsonicConfig& left, const SubsonicConfig& right) {
-    SubsonicConfig a = left;
-    SubsonicConfig b = right;
-    NormalizeUiConfig(a);
-    NormalizeUiConfig(b);
-    return a.serverUrl == b.serverUrl &&
-        a.username == b.username &&
-        a.password == b.password &&
-        a.streamFormat == b.streamFormat &&
-        a.maxBitRate == b.maxBitRate &&
-        a.libraryPageSize == b.libraryPageSize &&
-        a.debugLogging == b.debugLogging &&
-        a.ignoreTlsCertificateErrors == b.ignoreTlsCertificateErrors;
-}
-
-using SetWindowThemeProc = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
-
-void DisableVisualTheme(HWND hwnd) {
-    static SetWindowThemeProc setWindowTheme = []() -> SetWindowThemeProc {
-        HMODULE module = LoadLibraryW(L"uxtheme.dll");
-        if (!module) {
-            return nullptr;
+LRESULT CALLBACK TabHook(int code, WPARAM wParam, LPARAM lParam) {
+    auto* message = reinterpret_cast<MSG*>(lParam);
+    if (code == HC_ACTION && wParam == PM_REMOVE && message->message == WM_KEYDOWN && message->wParam == VK_TAB &&
+        g_tabHost && IsChild(g_tabHost, message->hwnd) && GetKeyState(VK_CONTROL) >= 0) {
+        const bool back = GetKeyState(VK_SHIFT) < 0;
+        const HWND first = GetNextDlgTabItem(g_tabHost, nullptr, FALSE);
+        const HWND next = GetNextDlgTabItem(g_tabHost, message->hwnd, back);
+        if (next && (back ? message->hwnd != first : next != first)) {
+            SetFocus(next);
+            SendMessageW(next, EM_SETSEL, 0, -1); // like a dialog: the whole field is selected; other controls ignore it
+            SendMessageW(g_tabHost, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+            message->message = WM_NULL;
         }
-        return reinterpret_cast<SetWindowThemeProc>(GetProcAddress(module, "SetWindowTheme"));
-    }();
-    if (hwnd && setWindowTheme) {
-        setWindowTheme(hwnd, L"", L"");
     }
+    return CallNextHookEx(g_tabHook, code, wParam, lParam);
 }
 
-using ShouldAppsUseDarkModeProc = bool(WINAPI*)();
+bool IsChecked(HWND hwnd) {
+    return SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
 
-bool IsSystemDarkMode() {
-    // Windows 10 1809+ exposes the apps dark-mode preference through uxtheme.dll.
-    HMODULE module = LoadLibraryW(L"uxtheme.dll");
-    if (!module) {
-        return false;
-    }
-    const auto shouldAppsUseDarkMode = reinterpret_cast<ShouldAppsUseDarkModeProc>(
-        GetProcAddress(module, "ShouldAppsUseDarkMode"));
-    FreeLibrary(module);
-    return shouldAppsUseDarkMode && shouldAppsUseDarkMode();
+void SetChecked(HWND hwnd, bool checked) {
+    SendMessageW(hwnd, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
 }
 
 } // namespace
 
-class UiChangeHandler final : public IAIMPUIChangeEvents, public ComBase {
-public:
-    UiChangeHandler(SubsonicOptionsFrame* frame, UiAction action) : frame_(frame), action_(action) {}
-
-    HRESULT WINAPI QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) {
-            return E_POINTER;
-        }
-        *ppvObject = nullptr;
-        if (riid == IID_IUnknown || riid == IID_IAIMPUIChangeEvents) {
-            *ppvObject = static_cast<IAIMPUIChangeEvents*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-
-    ULONG WINAPI AddRef() override { return AddRefImpl(); }
-    ULONG WINAPI Release() override { return ReleaseImpl(); }
-    void WINAPI OnChanged(IUnknown*) override;
-
-private:
-    SubsonicOptionsFrame* frame_;
-    UiAction action_;
-};
-
-void WINAPI UiChangeHandler::OnChanged(IUnknown*) {
-    if (!frame_) {
-        return;
-    }
-    switch (action_) {
-    case UiAction::TestConnection:
-        frame_->TestConnection();
-        break;
-    case UiAction::TogglePassword: {
-        int state = AIMPUI_CHECKSTATE_UNCHECKED;
-        if (frame_->uiShowPasswordCheck_) {
-            frame_->uiShowPasswordCheck_->GetValueAsInt32(AIMPUI_CHECKBOX_PROPID_STATE, &state);
-        }
-        if (frame_->uiPasswordEdit_) {
-            frame_->uiPasswordEdit_->SetValueAsInt32(AIMPUI_EDIT_PROPID_PASSWORDCHAR,
-                state == AIMPUI_CHECKSTATE_CHECKED ? 0 : L'*');
-        }
-        break;
-    }
-    case UiAction::Modified:
-    default:
-        frame_->MarkModified();
-        break;
-    }
-}
-
-SubsonicOptionsFrame::SubsonicOptionsFrame(IAIMPCore* core, AimpSubsonicPlugin* plugin)
-    : core_(core), plugin_(plugin) {
+SubsonicOptionsFrame::SubsonicOptionsFrame(IAIMPCore* core, std::function<void(const SubsonicConfig&)> apply,
+    std::function<void(const SubsonicConfig&, TestDone)> test)
+    : core_(core), apply_(std::move(apply)), test_(std::move(test)) {
 }
 
 SubsonicOptionsFrame::~SubsonicOptionsFrame() {
@@ -251,89 +105,60 @@ HRESULT WINAPI SubsonicOptionsFrame::GetName(IAIMPString** S) {
 
 HWND WINAPI SubsonicOptionsFrame::CreateFrame(HWND ParentWnd) {
     DestroyFrame();
-    LogInfo(L"Subsonic options frame uses stable Win32 layout.");
-    EnsureFrameClassRegistered();
-    host_ = CreateWindowExW(WS_EX_CONTROLPARENT, kFrameClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        0, 0, 640, 420, ParentWnd, nullptr, g_moduleHandle, this);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = SubsonicOptionsFrame::WindowProc;
+    wc.hInstance = g_moduleHandle;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kFrameClassName;
+    RegisterClassExW(&wc); // fails harmlessly when already registered
+
+    UpdateTheme(GetSysColor(COLOR_WINDOW));
+    host_ = CreateWindowExW(WS_EX_CONTROLPARENT, kFrameClassName, L"", WS_CHILD | WS_VISIBLE,
+        0, 0, 640, 480, ParentWnd, nullptr, g_moduleHandle, this);
     if (!host_) {
-        LogInfo(FormatLastWindowsError(L"Subsonic options frame CreateWindowEx failed"));
+        LogInfo(FormatLastWindowsError(L"Options frame CreateWindowEx failed"));
         return nullptr;
     }
-    UpdateTheme();
+    g_tabHost = host_;
+    g_tabHook = SetWindowsHookExW(WH_GETMESSAGE, TabHook, nullptr, GetCurrentThreadId());
     CreateControls();
     LayoutControls();
     LoadIntoControls(LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig()));
-    RedrawFrame();
     return host_;
 }
 
 void WINAPI SubsonicOptionsFrame::DestroyFrame() {
-    const bool hadUiForm = uiForm_ != nullptr;
-    if (uiForm_) {
-        uiForm_->Release(FALSE);
-    }
-    uiForm_ = nullptr;
-    if (hadUiForm) {
-        host_ = nullptr;
-    }
-    SafeRelease(uiConnectionGroup_);
-    SafeRelease(uiPlaybackGroup_);
-    SafeRelease(uiLibraryGroup_);
-    SafeRelease(uiDiagnosticsGroup_);
-    SafeRelease(uiServerUrlEdit_);
-    SafeRelease(uiUsernameEdit_);
-    SafeRelease(uiPasswordEdit_);
-    SafeRelease(uiStreamFormatEdit_);
-    SafeRelease(uiMaxBitRateEdit_);
-    SafeRelease(uiLibraryPageSizeEdit_);
-    SafeRelease(uiShowPasswordCheck_);
-    SafeRelease(uiIgnoreTlsCertificateErrorsCheck_);
-    SafeRelease(uiDebugLoggingCheck_);
-    SafeRelease(uiTestButton_);
-    SafeRelease(uiStatusLabel_);
-    for (auto* label : uiLabels_) {
-        SafeRelease(label);
-    }
-    uiLabels_.clear();
-    for (auto* hint : uiHints_) {
-        SafeRelease(hint);
-    }
-    uiHints_.clear();
-    for (auto* handler : uiEventHandlers_) {
-        SafeRelease(handler);
-    }
-    uiEventHandlers_.clear();
-    SafeRelease(uiService_);
-
     if (host_) {
-        DestroyWindow(host_);
+        UnhookWindowsHookEx(g_tabHook);
+        g_tabHook = nullptr;
+        g_tabHost = nullptr;
+        DestroyWindow(host_); // takes the child controls with it
         host_ = nullptr;
     }
-    DestroyThemeBrushes();
-    serverUrlEdit_ = nullptr;
-    usernameEdit_ = nullptr;
-    passwordEdit_ = nullptr;
-    showPasswordCheck_ = nullptr;
-    streamFormatEdit_ = nullptr;
-    maxBitRateEdit_ = nullptr;
-    libraryPageSizeEdit_ = nullptr;
-    ignoreTlsCertificateErrorsCheck_ = nullptr;
-    debugLoggingCheck_ = nullptr;
-    testButton_ = nullptr;
-    statusLabel_ = nullptr;
-    connectionGroup_ = nullptr;
-    playbackGroup_ = nullptr;
-    libraryGroup_ = nullptr;
-    diagnosticsGroup_ = nullptr;
+    ++testGeneration_;
     labels_.clear();
-    hints_.clear();
+    DeleteObject(font_);
+    DeleteObject(boldFont_);
+    font_ = boldFont_ = nullptr;
+    fontHeight_ = 0;
+    if (backgroundBrush_) {
+        DeleteObject(backgroundBrush_);
+        backgroundBrush_ = nullptr;
+    }
+    if (editBackgroundBrush_) {
+        DeleteObject(editBackgroundBrush_);
+        editBackgroundBrush_ = nullptr;
+    }
 }
 
 void WINAPI SubsonicOptionsFrame::Notification(int ID) {
+    if (!host_) {
+        return;
+    }
     switch (ID) {
     case AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_LOAD:
         LoadIntoControls(LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig()));
-        RedrawFrame();
         break;
     case AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_SAVE:
         SaveFromControls();
@@ -341,7 +166,6 @@ void WINAPI SubsonicOptionsFrame::Notification(int ID) {
     case AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_RESET:
         LoadIntoControls(DefaultSubsonicConfig());
         MarkModified();
-        RedrawFrame();
         break;
     default:
         break;
@@ -349,584 +173,364 @@ void WINAPI SubsonicOptionsFrame::Notification(int ID) {
 }
 
 LRESULT CALLBACK SubsonicOptionsFrame::WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
-    SubsonicOptionsFrame* frame = reinterpret_cast<SubsonicOptionsFrame*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_NCCREATE) {
-        const auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
-        frame = reinterpret_cast<SubsonicOptionsFrame*>(create->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(frame));
-        if (frame) {
-            frame->host_ = hwnd;
-        }
-        return DefWindowProcW(hwnd, message, wParam, lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+            reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams));
     }
-    if (frame) {
+    auto* frame = reinterpret_cast<SubsonicOptionsFrame*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (frame && frame->host_ == hwnd) {
         return frame->HandleMessage(message, wParam, lParam);
     }
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
 LRESULT SubsonicOptionsFrame::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
+    const HDC dc = reinterpret_cast<HDC>(wParam);
     switch (message) {
     case WM_ERASEBKGND: {
+        // The page takes its colours from whatever AIMP's options dialog paints behind it,
+        // so it matches the dialog in a light and in a dark setup alike.
         RECT rect{};
         GetClientRect(host_, &rect);
-        FillRect(reinterpret_cast<HDC>(wParam), &rect, backgroundBrush_ ? backgroundBrush_ : GetSysColorBrush(COLOR_WINDOW));
+        if (SUCCEEDED(DrawThemeParentBackground(host_, dc, nullptr))) {
+            const COLORREF parentColor = GetPixel(dc, rect.right / 2, 1);
+            if (parentColor != CLR_INVALID && parentColor != backgroundColor_) {
+                UpdateTheme(parentColor);
+                RedrawWindow(host_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            }
+        }
+        FillRect(dc, &rect, backgroundBrush_);
+        // Group frames like on AIMP's own pages: one thin grey line, which a Win32 group box cannot do.
+        SetDCBrushColor(dc, dark_ ? RGB(110, 110, 110) : RGB(188, 188, 188));
+        for (const RECT& frame : groupFrames_) {
+            FrameRect(dc, &frame, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        }
         return 1;
     }
     case WM_CTLCOLOREDIT:
-        SetTextColor(reinterpret_cast<HDC>(wParam), editTextColor_);
-        SetBkColor(reinterpret_cast<HDC>(wParam), editBackgroundColor_);
-        return reinterpret_cast<LRESULT>(editBackgroundBrush_ ? editBackgroundBrush_ : GetSysColorBrush(COLOR_WINDOW));
-    case WM_CTLCOLORSTATIC: {
-        const HWND child = reinterpret_cast<HWND>(lParam);
-        const bool isHint = std::find(hints_.begin(), hints_.end(), child) != hints_.end();
-        SetTextColor(reinterpret_cast<HDC>(wParam), isHint ? hintTextColor_ : textColor_);
-        SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
-        return reinterpret_cast<LRESULT>(backgroundBrush_ ? backgroundBrush_ : GetSysColorBrush(COLOR_WINDOW));
+        SetTextColor(dc, textColor_);
+        SetBkColor(dc, editBackgroundColor_);
+        return reinterpret_cast<LRESULT>(editBackgroundBrush_);
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN: {
+        const HWND control = reinterpret_cast<HWND>(lParam);
+        COLORREF color = textColor_;
+        if (control == statusLabel_) {
+            color = status_ == Status::Ok ? (dark_ ? RGB(120, 220, 150) : RGB(0, 110, 50))
+                : status_ == Status::Error ? (dark_ ? RGB(255, 140, 140) : RGB(180, 30, 30))
+                : (dark_ ? RGB(170, 170, 170) : RGB(90, 90, 90));
+        } else if (!dark_ && std::find(std::begin(groups_), std::end(groups_), control) != std::end(groups_)) {
+            color = RGB(128, 67, 0); // the colour of group captions on AIMP's own pages
+        }
+        SetTextColor(dc, color);
+        SetBkMode(dc, TRANSPARENT);
+        return reinterpret_cast<LRESULT>(backgroundBrush_);
     }
-    case WM_CTLCOLORBTN:
-        SetTextColor(reinterpret_cast<HDC>(wParam), textColor_);
-        SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
-        return reinterpret_cast<LRESULT>(backgroundBrush_ ? backgroundBrush_ : GetSysColorBrush(COLOR_WINDOW));
     case WM_SIZE:
         LayoutControls();
-        RedrawFrame();
         return 0;
-    case WM_THEMECHANGED:
-    case WM_SETTINGCHANGE:
-        UpdateTheme();
-        RedrawFrame();
-        return 0;
-    case WM_DPICHANGED:
-        LayoutControls();
-        RedrawFrame();
-        return 0;
-    case WM_COMMAND: {
-        const WORD id = LOWORD(wParam);
-        if (id == kIdTestConnection && HIWORD(wParam) == BN_CLICKED) {
+    case WM_COMMAND:
+        switch (LOWORD(wParam)) {
+        case kIdTestConnection:
             TestConnection();
             return 0;
-        }
-        if (id == kIdDebugLogging && HIWORD(wParam) == BN_CLICKED) {
-            MarkModified();
-            return 0;
-        }
-        if (id == kIdIgnoreTlsCertificateErrors && HIWORD(wParam) == BN_CLICKED) {
-            MarkModified();
-            return 0;
-        }
-        if (id == kIdShowPassword && HIWORD(wParam) == BN_CLICKED) {
-            const bool show = SendMessageW(showPasswordCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            SendMessageW(passwordEdit_, EM_SETPASSWORDCHAR, show ? 0 : L'*', 0);
+        case kIdShowPassword:
+            SendMessageW(passwordEdit_, EM_SETPASSWORDCHAR, IsChecked(showPasswordCheck_) ? 0 : L'\x25CF', 0);
             InvalidateRect(passwordEdit_, nullptr, TRUE);
             return 0;
-        }
-        if (IsTrackedEdit(id) && IsEditChange(wParam)) {
+        case kIdCheck:
             MarkModified();
             return 0;
+        case kIdStreamFormat:
+            if (HIWORD(wParam) == CBN_SELCHANGE) {
+                UpdateBitRateEnabled();
+                MarkModified();
+            }
+            return 0;
+        case kIdEdit:
+            if (HIWORD(wParam) == EN_CHANGE && !loading_) {
+                SetStatus(Status::Neutral, L""); // a test result says nothing about the new values
+                MarkModified();
+            }
+            return 0;
+        default:
+            break;
         }
         break;
-    }
-    case WM_DESTROY:
-        if (host_) {
-            SetWindowLongPtrW(host_, GWLP_USERDATA, 0);
-        }
-        return 0;
     default:
         break;
     }
     return DefWindowProcW(host_, message, wParam, lParam);
 }
 
+HWND SubsonicOptionsFrame::CreateControl(const wchar_t* className, const std::wstring& caption, DWORD style, int id, DWORD exStyle) {
+    return CreateWindowExW(exStyle, className, caption.c_str(), WS_CHILD | WS_VISIBLE | style,
+        0, 0, 0, 0, host_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_moduleHandle, nullptr);
+}
+
+HWND SubsonicOptionsFrame::CreateLabel(const std::wstring& caption) {
+    labels_.push_back(CreateControl(L"STATIC", caption, 0));
+    return labels_.back();
+}
+
+HWND SubsonicOptionsFrame::CreateCheck(int id, const std::wstring& caption) {
+    return CreateControl(L"BUTTON", caption, WS_TABSTOP | BS_AUTOCHECKBOX, id);
+}
+
 void SubsonicOptionsFrame::CreateControls() {
-    connectionGroup_ = CreateGroupBox(L10n::Text(L"连接", L"Connection"));
-    CreateLabel(L10n::Text(L"服务器地址", L"Server URL"));
-    serverUrlEdit_ = CreateEdit(kIdServerUrl);
-    CreateLabel(L10n::Text(L"用户名", L"Username"));
-    usernameEdit_ = CreateEdit(kIdUsername);
-    CreateLabel(L10n::Text(L"密码", L"Password"));
-    passwordEdit_ = CreateEdit(kIdPassword, ES_PASSWORD);
-    showPasswordCheck_ = CreateWindowExW(0, L"BUTTON", L10n::Text(L"显示密码", L"Show password"),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        0, 0, 0, 0, host_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdShowPassword)), g_moduleHandle, nullptr);
-    ApplyDefaultFont(showPasswordCheck_);
-    DisableVisualTheme(showPasswordCheck_);
+    const auto edit = [this](DWORD style = 0) {
+        return CreateControl(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | style, kIdEdit, WS_EX_CLIENTEDGE);
+    };
+    const auto group = [this](const wchar_t* caption) { return CreateControl(L"STATIC", caption, SS_CENTER); };
 
-    playbackGroup_ = CreateGroupBox(L10n::Text(L"播放", L"Playback"));
-    CreateLabel(L10n::Text(L"流格式", L"Stream format"));
-    streamFormatEdit_ = CreateEdit(kIdStreamFormat);
-    CreateLabel(L10n::Text(L"最大比特率", L"Max bitrate"));
-    maxBitRateEdit_ = CreateEdit(kIdMaxBitRate, ES_NUMBER);
+    // Creation order is tab order, and a label right before its field is that field's name for screen readers.
+    groups_[0] = group(Tr(L"Connection", L"Подключение", L"连接"));
+    CreateLabel(Tr(L"Server address:", L"Адрес сервера:", L"服务器地址："));
+    serverUrlEdit_ = edit();
+    SendMessageW(serverUrlEdit_, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"https://music.example.com"));
+    CreateLabel(Tr(L"Username:", L"Имя пользователя:", L"用户名："));
+    usernameEdit_ = edit();
+    CreateLabel(Tr(L"Password:", L"Пароль:", L"密码："));
+    passwordEdit_ = edit(ES_PASSWORD);
+    showPasswordCheck_ = CreateCheck(kIdShowPassword, Tr(L"Show password", L"Показать пароль", L"显示密码"));
+    testButton_ = CreateControl(L"BUTTON", Tr(L"Test connection", L"Проверить подключение", L"测试连接"),
+        WS_TABSTOP | BS_PUSHBUTTON, kIdTestConnection);
+    statusLabel_ = CreateControl(L"STATIC", L"", SS_NOPREFIX);
 
-    libraryGroup_ = CreateGroupBox(L10n::Text(L"音乐库", L"Music Library"));
-    CreateLabel(L10n::Text(L"加载上限", L"Library page size"));
-    libraryPageSizeEdit_ = CreateEdit(kIdLibraryPageSize, ES_NUMBER);
-    CreateHint(L10n::Text(L"用于艺术家 / 专辑浏览。Subsonic API 上限为 500。",
-        L"Used for Artists/Albums browsing. Subsonic API maximum is 500."));
+    groups_[1] = group(Tr(L"Playback", L"Воспроизведение", L"播放"));
+    CreateLabel(Tr(L"Stream format:", L"Формат потока:", L"流格式："));
+    streamFormatCombo_ = CreateControl(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kIdStreamFormat);
+    maxBitRateLabel_ = CreateLabel(Tr(L"Max bitrate, kbps:", L"Макс. битрейт, кбит/с:", L"最大比特率 kbps："));
+    maxBitRateEdit_ = edit(ES_NUMBER);
+    SendMessageW(maxBitRateEdit_, EM_SETLIMITTEXT, 4, 0);
+    scrobbleCheck_ = CreateCheck(kIdCheck, Tr(L"Report played tracks to the server (play counts, scrobbling)",
+        L"Сообщать серверу о прослушанных треках (счётчик, скробблинг)", L"向服务器报告已播放的曲目（播放次数、Scrobble）"));
 
-    diagnosticsGroup_ = CreateGroupBox(L10n::Text(L"诊断", L"Diagnostics"));
-    ignoreTlsCertificateErrorsCheck_ = CreateWindowExW(0, L"BUTTON", L10n::Text(L"允许自签名 HTTPS 证书", L"Allow self-signed HTTPS certificates"),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        0, 0, 0, 0, host_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdIgnoreTlsCertificateErrors)), g_moduleHandle, nullptr);
-    ApplyDefaultFont(ignoreTlsCertificateErrorsCheck_);
-    DisableVisualTheme(ignoreTlsCertificateErrorsCheck_);
+    groups_[2] = group(Tr(L"Library", L"Медиатека", L"音乐库"));
+    autoRefreshCheck_ = CreateCheck(kIdCheck, Tr(L"Keep the library up to date automatically",
+        L"Автоматически обновлять медиатеку", L"自动保持音乐库最新"));
 
-    debugLoggingCheck_ = CreateWindowExW(0, L"BUTTON", L10n::Text(L"调试日志", L"Debug logging"),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        0, 0, 0, 0, host_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdDebugLogging)), g_moduleHandle, nullptr);
-    ApplyDefaultFont(debugLoggingCheck_);
-    DisableVisualTheme(debugLoggingCheck_);
-
-    testButton_ = CreateButton(kIdTestConnection, L10n::Text(L"测试连接", L"Test Connection"));
-    statusLabel_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
-        0, 0, 0, 0, host_, nullptr, g_moduleHandle, nullptr);
-    ApplyDefaultFont(statusLabel_);
+    groups_[3] = group(Tr(L"Advanced", L"Дополнительно", L"高级"));
+    ignoreTlsCertificateErrorsCheck_ = CreateCheck(kIdCheck, Tr(L"Allow self-signed HTTPS certificates",
+        L"Разрешить самоподписанные сертификаты HTTPS", L"允许自签名 HTTPS 证书"));
+    debugLoggingCheck_ = CreateCheck(kIdCheck, Tr(L"Write a debug log", L"Вести отладочный журнал", L"写入调试日志"));
 }
 
-bool SubsonicOptionsFrame::CreateAimpControls(HWND parentWnd) {
-    if (FAILED(core_.get()->QueryInterface(IID_IAIMPServiceUI, reinterpret_cast<void**>(&uiService_))) || !uiService_) {
-        LogInfo(L"AIMP UI service is unavailable; falling back to Win32 options controls.");
-        return false;
-    }
-
-    IAIMPString* formName = MakeAimpString(core_.get(), L"SubsonicOptions");
-    if (!formName || FAILED(uiService_->CreateForm(parentWnd, AIMPUI_SERVICE_CREATEFORM_FLAGS_CHILD, formName, nullptr, &uiForm_)) || !uiForm_) {
-        SafeRelease(formName);
-        LogInfo(L"AIMP UI options form creation failed; falling back to Win32 options controls.");
-        return false;
-    }
-    formName->Release();
-    uiForm_->SetValueAsInt32(AIMPUI_FORM_PROPID_BORDERSTYLE, AIMPUI_FLAGS_BORDERSTYLE_NONE);
-    uiForm_->SetValueAsInt32(AIMPUI_FORM_PROPID_PADDING, 8);
-    uiForm_->SetPlacement(ClientPlacement());
-    host_ = uiForm_->GetHandle();
-
-    auto makeHandler = [&](UiAction action) -> IUnknown* {
-        auto* handler = new UiChangeHandler(this, action);
-        uiEventHandlers_.push_back(static_cast<IUnknown*>(handler));
-        return static_cast<IUnknown*>(handler);
-    };
-    auto setText = [&](IAIMPPropertyList* control, int property, const std::wstring& text) {
-        IAIMPString* value = MakeAimpString(core_.get(), text);
-        if (value) {
-            control->SetValueAsObject(property, value);
-            value->Release();
-        }
-    };
-    auto createGroup = [&](const std::wstring& caption, int x, int y, int w, int h) -> IAIMPUIGroupBox* {
-        IAIMPUIGroupBox* group = nullptr;
-        uiService_->CreateControl(uiForm_, uiForm_, nullptr, nullptr, IID_IAIMPUIGroupBox, reinterpret_cast<void**>(&group));
-        if (group) {
-            group->SetPlacement(Placement(x, y, w, h));
-            group->SetValueAsInt32(AIMPUI_GROUPBOX_PROPID_BORDERS, AIMPUI_FLAGS_BORDERS_ALL);
-            setText(group, AIMPUI_GROUPBOX_PROPID_CAPTION, caption);
-        }
-        return group;
-    };
-    auto createLabel = [&](IAIMPUIWinControl* parent, const std::wstring& text, int x, int y, int w, int h, bool hint = false) -> IAIMPUILabel* {
-        IAIMPUILabel* label = nullptr;
-        uiService_->CreateControl(uiForm_, parent, nullptr, nullptr, IID_IAIMPUILabel, reinterpret_cast<void**>(&label));
-        if (label) {
-            label->SetPlacement(Placement(x, y, w, h));
-            label->SetValueAsInt32(AIMPUI_LABEL_PROPID_TRANSPARENT, 1);
-            label->SetValueAsInt32(AIMPUI_LABEL_PROPID_WORDWRAP, 1);
-            setText(label, AIMPUI_LABEL_PROPID_TEXT, text);
-            if (hint) {
-                uiHints_.push_back(label);
-            } else {
-                uiLabels_.push_back(label);
-            }
-        }
-        return label;
-    };
-    auto createEdit = [&](IAIMPUIWinControl* parent, int x, int y, int w, int h, bool password = false) -> IAIMPUIEdit* {
-        IAIMPUIEdit* edit = nullptr;
-        uiService_->CreateControl(uiForm_, parent, nullptr, makeHandler(UiAction::Modified), IID_IAIMPUIEdit, reinterpret_cast<void**>(&edit));
-        if (edit) {
-            edit->SetPlacement(Placement(x, y, w, h));
-            edit->SetValueAsInt32(AIMPUI_BASEEDIT_PROPID_BORDERS, AIMPUI_FLAGS_BORDERS_ALL);
-            if (password) {
-                edit->SetValueAsInt32(AIMPUI_EDIT_PROPID_PASSWORDCHAR, L'*');
-            }
-        }
-        return edit;
-    };
-    auto createButton = [&](IAIMPUIWinControl* parent, const std::wstring& text, int x, int y, int w, int h, UiAction action) -> IAIMPUIButton* {
-        IAIMPUIButton* button = nullptr;
-        uiService_->CreateControl(uiForm_, parent, nullptr, makeHandler(action), IID_IAIMPUIButton, reinterpret_cast<void**>(&button));
-        if (button) {
-            button->SetPlacement(Placement(x, y, w, h));
-            setText(button, AIMPUI_BUTTON_PROPID_CAPTION, text);
-        }
-        return button;
-    };
-    auto createCheck = [&](IAIMPUIWinControl* parent, const std::wstring& text, int x, int y, int w, int h, UiAction action) -> IAIMPUICheckBox* {
-        IAIMPUICheckBox* check = nullptr;
-        uiService_->CreateControl(uiForm_, parent, nullptr, makeHandler(action), IID_IAIMPUICheckBox, reinterpret_cast<void**>(&check));
-        if (check) {
-            check->SetPlacement(Placement(x, y, w, h));
-            check->SetValueAsInt32(AIMPUI_CHECKBOX_PROPID_AUTOSIZE, 0);
-            check->SetValueAsInt32(AIMPUI_CHECKBOX_PROPID_WORDWRAP, 1);
-            setText(check, AIMPUI_CHECKBOX_PROPID_CAPTION, text);
-        }
-        return check;
-    };
-
-    const int x = 10;
-    const int w = 610;
-    const int labelW = 115;
-    const int editX = 130;
-    int y = 10;
-
-    uiConnectionGroup_ = createGroup(L10n::Text(L"连接", L"Connection"), x, y, w, 148);
-    createLabel(uiConnectionGroup_, L10n::Text(L"服务器地址", L"Server URL"), 14, 28, labelW, 22);
-    uiServerUrlEdit_ = createEdit(uiConnectionGroup_, editX, 26, 450, 24);
-    createLabel(uiConnectionGroup_, L10n::Text(L"用户名", L"Username"), 14, 58, labelW, 22);
-    uiUsernameEdit_ = createEdit(uiConnectionGroup_, editX, 56, 450, 24);
-    createLabel(uiConnectionGroup_, L10n::Text(L"密码", L"Password"), 14, 88, labelW, 22);
-    uiPasswordEdit_ = createEdit(uiConnectionGroup_, editX, 86, 450, 24, true);
-    uiShowPasswordCheck_ = createCheck(uiConnectionGroup_, L10n::Text(L"显示密码", L"Show password"), editX, 116, 160, 24, UiAction::TogglePassword);
-    uiTestButton_ = createButton(uiConnectionGroup_, L10n::Text(L"测试连接", L"Test Connection"), editX + 174, 114, 132, 26, UiAction::TestConnection);
-    uiStatusLabel_ = nullptr;
-    uiService_->CreateControl(uiForm_, uiConnectionGroup_, nullptr, nullptr, IID_IAIMPUILabel, reinterpret_cast<void**>(&uiStatusLabel_));
-    if (uiStatusLabel_) {
-        uiStatusLabel_->SetPlacement(Placement(editX + 318, 118, 250, 22));
-        uiStatusLabel_->SetValueAsInt32(AIMPUI_LABEL_PROPID_TRANSPARENT, 1);
-    }
-    y += 158;
-
-    uiPlaybackGroup_ = createGroup(L10n::Text(L"播放", L"Playback"), x, y, w, 92);
-    createLabel(uiPlaybackGroup_, L10n::Text(L"流格式", L"Stream format"), 14, 28, labelW, 22);
-    uiStreamFormatEdit_ = createEdit(uiPlaybackGroup_, editX, 26, 120, 24);
-    createLabel(uiPlaybackGroup_, L10n::Text(L"最大比特率", L"Max bitrate"), 14, 58, labelW, 22);
-    uiMaxBitRateEdit_ = createEdit(uiPlaybackGroup_, editX, 56, 120, 24);
-    y += 102;
-
-    uiLibraryGroup_ = createGroup(L10n::Text(L"音乐库", L"Music Library"), x, y, w, 96);
-    createLabel(uiLibraryGroup_, L10n::Text(L"加载上限", L"Library page size"), 14, 28, labelW, 22);
-    uiLibraryPageSizeEdit_ = createEdit(uiLibraryGroup_, editX, 26, 120, 24);
-    createLabel(uiLibraryGroup_, L10n::Text(L"用于艺术家、专辑和曲目浏览。Subsonic API 上限为 500。", L"Used for Artists, Albums and Tracks. Subsonic API maximum is 500."), editX, 56, 450, 34, true);
-    y += 106;
-
-    uiDiagnosticsGroup_ = createGroup(L10n::Text(L"诊断", L"Diagnostics"), x, y, w, 88);
-    uiIgnoreTlsCertificateErrorsCheck_ = createCheck(uiDiagnosticsGroup_, L10n::Text(L"允许自签名 HTTPS 证书", L"Allow self-signed HTTPS certificates"), editX, 28, 360, 24, UiAction::Modified);
-    uiDebugLoggingCheck_ = createCheck(uiDiagnosticsGroup_, L10n::Text(L"调试日志", L"Debug logging"), editX, 56, 180, 24, UiAction::Modified);
-
-    return true;
-}
-
-void SubsonicOptionsFrame::LayoutAimpControls() {
-    if (!host_ || !uiForm_) {
+void SubsonicOptionsFrame::UpdateFonts(int height) {
+    if (height == fontHeight_) {
         return;
     }
-
-    RECT rect{};
-    GetClientRect(host_, &rect);
-    int width = rect.right - rect.left;
-    if (width < 360) {
-        if (HWND parent = GetParent(host_)) {
-            GetClientRect(parent, &rect);
-            width = rect.right - rect.left;
-        }
+    fontHeight_ = height;
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
+    LOGFONTW face = metrics.lfMessageFont; // the system's UI face, which AIMP's dialog uses too
+    face.lfHeight = -height;
+    const HFONT oldFont = font_;
+    const HFONT oldBoldFont = boldFont_;
+    font_ = CreateFontIndirectW(&face);
+    face.lfWeight = FW_BOLD;
+    boldFont_ = CreateFontIndirectW(&face);
+    for (HWND child = GetWindow(host_, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        const bool isGroup = std::find(std::begin(groups_), std::end(groups_), child) != std::end(groups_);
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(isGroup ? boldFont_ : font_), TRUE);
     }
-    if (width < 360) {
-        width = 640;
-    }
-
-    const int margin = 14;
-    const int groupPaddingX = 14;
-    const int groupTopPadding = 24;
-    const int groupBottomPadding = 12;
-    const int labelWidth = 118;
-    const int gap = 10;
-    const int groupWidth = std::max(360, width - margin * 2);
-    const int labelX = groupPaddingX;
-    const int editX = labelX + labelWidth + gap;
-    const int editWidth = std::max(170, groupWidth - groupPaddingX - editX);
-    const int rowHeight = 24;
-    const int rowGap = 9;
-    const int groupGap = 10;
-    int y = margin;
-
-    auto place = [](IAIMPUIControl* control, int x, int y, int w, int h) {
-        if (control) {
-            control->SetPlacement(Placement(x, y, w, h));
-        }
-    };
-    auto label = [&](size_t index) -> IAIMPUILabel* {
-        return index < uiLabels_.size() ? uiLabels_[index] : nullptr;
-    };
-    auto layoutRow = [&](IAIMPUILabel* labelControl, IAIMPUIControl* editControl, int& localY, int controlWidth = 0) {
-        place(labelControl, labelX, localY + 3, labelWidth, rowHeight);
-        place(editControl, editX, localY, controlWidth > 0 ? std::min(controlWidth, editWidth) : editWidth, rowHeight);
-        localY += rowHeight + rowGap;
-    };
-    auto finishGroup = [&](IAIMPUIGroupBox* group, int localY) {
-        const int groupHeight = std::max(44, localY + groupBottomPadding - rowGap);
-        place(group, margin, y, groupWidth, groupHeight);
-        y += groupHeight + groupGap;
-    };
-
-    int localY = groupTopPadding;
-    layoutRow(label(0), uiServerUrlEdit_, localY);
-    layoutRow(label(1), uiUsernameEdit_, localY);
-    layoutRow(label(2), uiPasswordEdit_, localY);
-    place(uiShowPasswordCheck_, editX, localY, std::min(170, editWidth), rowHeight);
-    localY += rowHeight + rowGap;
-    constexpr int testButtonWidth = 132;
-    place(uiTestButton_, editX, localY, std::min(testButtonWidth, editWidth), 28);
-    if (editWidth >= 300) {
-        place(uiStatusLabel_, editX + testButtonWidth + gap, localY + 4, editWidth - testButtonWidth - gap, rowHeight);
-        localY += 28 + rowGap;
-    } else {
-        localY += 28 + 4;
-        place(uiStatusLabel_, editX, localY, editWidth, rowHeight);
-        localY += rowHeight + rowGap;
-    }
-    finishGroup(uiConnectionGroup_, localY);
-
-    localY = groupTopPadding;
-    layoutRow(label(3), uiStreamFormatEdit_, localY, 140);
-    layoutRow(label(4), uiMaxBitRateEdit_, localY, 140);
-    finishGroup(uiPlaybackGroup_, localY);
-
-    localY = groupTopPadding;
-    layoutRow(label(5), uiLibraryPageSizeEdit_, localY, 140);
-    if (!uiHints_.empty()) {
-        place(uiHints_[0], editX, localY - rowGap, editWidth, 34);
-        localY += 34;
-    }
-    finishGroup(uiLibraryGroup_, localY);
-
-    localY = groupTopPadding;
-    place(uiIgnoreTlsCertificateErrorsCheck_, editX, localY, editWidth, rowHeight);
-    localY += rowHeight + rowGap;
-    place(uiDebugLoggingCheck_, editX, localY, editWidth, rowHeight);
-    localY += rowHeight + rowGap;
-    finishGroup(uiDiagnosticsGroup_, localY);
+    DeleteObject(oldFont);
+    DeleteObject(oldBoldFont);
 }
 
 void SubsonicOptionsFrame::LayoutControls() {
-    if (!host_) {
+    if (!host_ || !debugLoggingCheck_) {
         return;
     }
-    if (uiForm_) {
-        LayoutAimpControls();
-        return;
-    }
-
     RECT rect{};
     GetClientRect(host_, &rect);
-    const int width = rect.right - rect.left;
-    const int height = rect.bottom - rect.top;
-    const bool compact = height > 0 && height < 520;
-    const bool veryCompact = height > 0 && height < 450;
-    const int margin = compact ? 8 : 14;
-    const int groupPaddingX = compact ? 12 : 14;
-    const int groupTopPadding = compact ? 18 : 24;
-    const int groupBottomPadding = compact ? 8 : 12;
-    const int labelWidth = 128;
-    const int gap = 10;
-    const int groupX = margin;
-    const int groupWidth = std::max(300, width - margin * 2);
-    const int labelX = groupX + groupPaddingX;
-    const int editX = labelX + labelWidth + gap;
-    const int editWidth = std::max(220, groupX + groupWidth - groupPaddingX - editX);
-    const int rowHeight = veryCompact ? 20 : (compact ? 22 : 24);
-    const int rowGap = compact ? 5 : 9;
-    const int groupGap = compact ? 7 : 10;
-    const int buttonHeight = compact ? 24 : 28;
-    const int hintHeight = compact ? 30 : 34;
-    int y = margin;
+    // AIMP has its own interface scale setting, so the window's DPI does not say how big the dialog
+    // is drawn. The page AIMP gives a plugin is 496 x 467 at 100 %: scale to it, and all of it fits.
+    const int scale = std::max<int>(500, std::min<int>(MulDiv(rect.right, 1000, 496), MulDiv(rect.bottom, 1000, 467)));
+    const auto px = [scale](int value) { return MulDiv(value, scale, 1000); };
+    UpdateFonts(px(12));
 
-    auto layoutRow = [&](HWND label, HWND edit) {
-        MoveControl(label, labelX, y + 3, labelWidth, rowHeight);
-        MoveControl(edit, editX, y, editWidth, rowHeight);
+    const int pad = px(10);
+    const int rowHeight = px(22);
+    const int rowGap = px(5);
+    const int checkHeight = px(21);
+    const int labelWidth = px(170);
+    const int groupWidth = rect.right - px(1);
+    const int labelX = pad;
+    const int editX = labelX + labelWidth;
+    const int editWidth = groupWidth - pad * 2 - labelWidth;
+    int y = px(1);
+    int groupTop = 0;
+    size_t label = 0;
+    const HDC dc = GetDC(host_);
+    const HGDIOBJ previousFont = SelectObject(dc, boldFont_);
+
+    const auto move = [](HWND hwnd, int x, int top, int width, int height) { MoveWindow(hwnd, x, top, width, height, TRUE); };
+    const auto begin = [&] { groupTop = y; y += px(22); };
+    const auto end = [&](size_t group) {
+        const std::wstring caption = GetText(groups_[group]);
+        SIZE size{};
+        GetTextExtentPoint32W(dc, caption.c_str(), static_cast<int>(caption.size()), &size);
+        // The caption sits on the frame's top line and hides the piece under it.
+        move(groups_[group], pad - px(3), groupTop, size.cx + px(6), size.cy);
+        groupFrames_[group] = {0, groupTop + size.cy / 2, groupWidth, y + px(6)};
+        y += px(6) + px(6);
+    };
+    const auto row = [&](HWND control, int width, int height) {
+        move(labels_[label++], labelX, y + px(3), labelWidth - px(6), rowHeight - px(3));
+        move(control, editX, y, width, height);
         y += rowHeight + rowGap;
     };
-
-    auto beginGroup = [&](HWND group) {
-        const int top = y;
-        y += groupTopPadding;
-        return top;
-    };
-    auto endGroup = [&](HWND group, int top) {
-        const int bottom = y + groupBottomPadding - rowGap;
-        MoveControl(group, groupX, top, groupWidth, std::max(44, bottom - top));
-        y = bottom + groupGap;
+    const auto check = [&](HWND control, int x) {
+        move(control, x, y, groupWidth - pad - x, checkHeight);
+        y += checkHeight;
     };
 
-    int top = beginGroup(connectionGroup_);
-    layoutRow(labels_.size() > 0 ? labels_[0] : nullptr, serverUrlEdit_);
-    layoutRow(labels_.size() > 1 ? labels_[1] : nullptr, usernameEdit_);
-    layoutRow(labels_.size() > 2 ? labels_[2] : nullptr, passwordEdit_);
-    MoveControl(showPasswordCheck_, editX, y - rowGap + 1, std::min(170, editWidth), rowHeight);
-    y += rowHeight;
-    MoveControl(testButton_, editX, y, 132, buttonHeight);
-    MoveControl(statusLabel_, editX + 144, y + 5, std::max(160, editWidth - 144), rowHeight);
-    y += buttonHeight + rowGap;
-    endGroup(connectionGroup_, top);
+    begin();
+    row(serverUrlEdit_, editWidth, rowHeight);
+    row(usernameEdit_, editWidth, rowHeight);
+    row(passwordEdit_, editWidth, rowHeight);
+    y -= rowGap - px(1);
+    check(showPasswordCheck_, editX);
+    y += rowGap;
+    move(testButton_, labelX, y, labelWidth - px(8), px(26));
+    statusArea_ = {editX, y - px(3), editX + editWidth, y + px(29)}; // two lines for a long reason
+    y += px(28);
+    end(0);
 
-    top = beginGroup(playbackGroup_);
-    layoutRow(labels_.size() > 3 ? labels_[3] : nullptr, streamFormatEdit_);
-    layoutRow(labels_.size() > 4 ? labels_[4] : nullptr, maxBitRateEdit_);
-    endGroup(playbackGroup_, top);
+    begin();
+    SendMessageW(streamFormatCombo_, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), rowHeight - px(6));
+    row(streamFormatCombo_, editWidth, px(200)); // for a combo box the height is that of the open list
+    row(maxBitRateEdit_, px(70), rowHeight);
+    y -= rowGap - px(1);
+    check(scrobbleCheck_, labelX);
+    end(1);
 
-    top = beginGroup(libraryGroup_);
-    layoutRow(labels_.size() > 5 ? labels_[5] : nullptr, libraryPageSizeEdit_);
-    if (!hints_.empty()) {
-        MoveControl(hints_[0], editX, y - rowGap, editWidth, hintHeight);
-        y += hintHeight;
-    }
-    endGroup(libraryGroup_, top);
+    begin();
+    check(autoRefreshCheck_, labelX);
+    end(2);
 
-    top = beginGroup(diagnosticsGroup_);
-    MoveControl(ignoreTlsCertificateErrorsCheck_, editX, y, editWidth, rowHeight);
-    y += rowHeight + rowGap;
-    MoveControl(debugLoggingCheck_, editX, y, editWidth, rowHeight);
-    y += rowHeight + rowGap;
-    endGroup(diagnosticsGroup_, top);
+    begin();
+    check(ignoreTlsCertificateErrorsCheck_, labelX);
+    check(debugLoggingCheck_, labelX);
+    end(3);
+    SelectObject(dc, previousFont);
+    ReleaseDC(host_, dc);
+    SetStatus(status_, GetText(statusLabel_));
+    InvalidateRect(host_, nullptr, TRUE);
 }
 
 void SubsonicOptionsFrame::LoadIntoControls(const SubsonicConfig& config) {
     loading_ = true;
-    if (uiForm_) {
-        auto setEdit = [&](IAIMPUIEdit* edit, const std::wstring& text) {
-            if (!edit) {
-                return;
-            }
-            IAIMPString* value = MakeAimpString(core_.get(), text);
-            if (value) {
-                edit->SetValueAsObject(AIMPUI_BASEEDIT_PROPID_TEXT, value);
-                value->Release();
-            }
-        };
-        setEdit(uiServerUrlEdit_, config.serverUrl);
-        setEdit(uiUsernameEdit_, config.username);
-        setEdit(uiPasswordEdit_, config.password);
-        setEdit(uiStreamFormatEdit_, config.streamFormat.empty() ? L"mp3" : config.streamFormat);
-        setEdit(uiMaxBitRateEdit_, std::to_wstring(config.maxBitRate > 0 ? config.maxBitRate : 320));
-        setEdit(uiLibraryPageSizeEdit_, std::to_wstring(std::clamp(config.libraryPageSize, 1, 500)));
-        if (uiIgnoreTlsCertificateErrorsCheck_) {
-            uiIgnoreTlsCertificateErrorsCheck_->SetValueAsInt32(AIMPUI_CHECKBOX_PROPID_STATE,
-                config.ignoreTlsCertificateErrors ? AIMPUI_CHECKSTATE_CHECKED : AIMPUI_CHECKSTATE_UNCHECKED);
-        }
-        if (uiDebugLoggingCheck_) {
-            uiDebugLoggingCheck_->SetValueAsInt32(AIMPUI_CHECKBOX_PROPID_STATE,
-                config.debugLogging ? AIMPUI_CHECKSTATE_CHECKED : AIMPUI_CHECKSTATE_UNCHECKED);
-        }
-        if (uiShowPasswordCheck_) {
-            uiShowPasswordCheck_->SetValueAsInt32(AIMPUI_CHECKBOX_PROPID_STATE, AIMPUI_CHECKSTATE_UNCHECKED);
-        }
-        if (uiPasswordEdit_) {
-            uiPasswordEdit_->SetValueAsInt32(AIMPUI_EDIT_PROPID_PASSWORDCHAR, L'*');
-        }
-        SetStatus(L"");
-        loading_ = false;
-        return;
+    SetWindowTextW(serverUrlEdit_, config.serverUrl.c_str());
+    SetWindowTextW(usernameEdit_, config.username.c_str());
+    SetWindowTextW(passwordEdit_, config.password.c_str());
+    SetWindowTextW(maxBitRateEdit_, std::to_wstring(config.maxBitRate).c_str());
+
+    streamFormats_ = {L"raw", L"mp3", L"opus"};
+    SendMessageW(streamFormatCombo_, CB_RESETCONTENT, 0, 0);
+    for (const wchar_t* name : {Tr(L"Original files, no transcoding", L"Исходные файлы, без перекодирования", L"原始文件，不转码"),
+             L"MP3", L"Opus"}) {
+        SendMessageW(streamFormatCombo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
     }
-    SetControlText(serverUrlEdit_, config.serverUrl);
-    SetControlText(usernameEdit_, config.username);
-    SetControlText(passwordEdit_, config.password);
-    SetControlText(streamFormatEdit_, config.streamFormat.empty() ? L"mp3" : config.streamFormat);
-    SetControlText(maxBitRateEdit_, std::to_wstring(config.maxBitRate > 0 ? config.maxBitRate : 320));
-    SetControlText(libraryPageSizeEdit_, std::to_wstring(std::clamp(config.libraryPageSize, 1, 500)));
-    SendMessageW(ignoreTlsCertificateErrorsCheck_, BM_SETCHECK, config.ignoreTlsCertificateErrors ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(debugLoggingCheck_, BM_SETCHECK, config.debugLogging ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(showPasswordCheck_, BM_SETCHECK, BST_UNCHECKED, 0);
-    SendMessageW(passwordEdit_, EM_SETPASSWORDCHAR, L'*', 0);
-    SetStatus(L"");
+    auto format = std::find_if(streamFormats_.begin(), streamFormats_.end(),
+        [&](const std::wstring& known) { return _wcsicmp(known.c_str(), config.streamFormat.c_str()) == 0; });
+    if (format == streamFormats_.end()) {
+        // A format someone typed into an earlier version (aac, flac, a custom transcoding): keep it as it is.
+        SendMessageW(streamFormatCombo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(config.streamFormat.c_str()));
+        format = streamFormats_.insert(streamFormats_.end(), config.streamFormat);
+    }
+    SendMessageW(streamFormatCombo_, CB_SETCURSEL, static_cast<WPARAM>(format - streamFormats_.begin()), 0);
+    UpdateBitRateEnabled();
+
+    SetChecked(scrobbleCheck_, config.scrobble);
+    SetChecked(autoRefreshCheck_, config.autoRefresh);
+    SetChecked(ignoreTlsCertificateErrorsCheck_, config.ignoreTlsCertificateErrors);
+    SetChecked(debugLoggingCheck_, config.debugLogging);
+    SetChecked(showPasswordCheck_, false);
+    SendMessageW(passwordEdit_, EM_SETPASSWORDCHAR, L'\x25CF', 0);
+    SetStatus(Status::Neutral, L"");
     loading_ = false;
 }
 
 SubsonicConfig SubsonicOptionsFrame::ReadFromControls() const {
-    SubsonicConfig config = DefaultSubsonicConfig();
-    if (uiForm_) {
-        auto getEdit = [&](IAIMPUIEdit* edit) -> std::wstring {
-            if (!edit) {
-                return {};
-            }
-            IAIMPString* value = nullptr;
-            if (SUCCEEDED(edit->GetValueAsObject(AIMPUI_BASEEDIT_PROPID_TEXT, IID_IAIMPString, reinterpret_cast<void**>(&value))) && value) {
-                std::wstring result = FromAimpString(value);
-                value->Release();
-                return result;
-            }
-            return {};
-        };
-        auto isChecked = [](IAIMPUICheckBox* check) {
-            int state = AIMPUI_CHECKSTATE_UNCHECKED;
-            return check && SUCCEEDED(check->GetValueAsInt32(AIMPUI_CHECKBOX_PROPID_STATE, &state)) &&
-                state == AIMPUI_CHECKSTATE_CHECKED;
-        };
-        config.serverUrl = getEdit(uiServerUrlEdit_);
-        config.username = getEdit(uiUsernameEdit_);
-        config.password = getEdit(uiPasswordEdit_);
-        config.streamFormat = getEdit(uiStreamFormatEdit_);
-        config.maxBitRate = ParseIntOr(getEdit(uiMaxBitRateEdit_), 320);
-        config.libraryPageSize = ParseIntOr(getEdit(uiLibraryPageSizeEdit_), 500);
-        config.ignoreTlsCertificateErrors = isChecked(uiIgnoreTlsCertificateErrorsCheck_);
-        config.debugLogging = isChecked(uiDebugLoggingCheck_);
-        NormalizeUiConfig(config);
-        return config;
+    const SubsonicConfig defaults = DefaultSubsonicConfig();
+    // Start from what is saved: settings without a control here (LibraryPageSize) stay as they are.
+    SubsonicConfig config = LoadPluginConfig(core_.get()).value_or(defaults);
+    config.serverUrl = Trimmed(GetText(serverUrlEdit_));
+    while (!config.serverUrl.empty() && config.serverUrl.back() == L'/') {
+        config.serverUrl.pop_back();
     }
-    config.serverUrl = GetControlText(serverUrlEdit_);
-    config.username = GetControlText(usernameEdit_);
-    config.password = GetControlText(passwordEdit_);
-    config.streamFormat = GetControlText(streamFormatEdit_);
-    config.maxBitRate = ParseIntOr(GetControlText(maxBitRateEdit_), 320);
-    config.libraryPageSize = ParseIntOr(GetControlText(libraryPageSizeEdit_), 500);
-    config.ignoreTlsCertificateErrors = SendMessageW(ignoreTlsCertificateErrorsCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    config.debugLogging = SendMessageW(debugLoggingCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    NormalizeUiConfig(config);
+    config.username = Trimmed(GetText(usernameEdit_));
+    config.password = GetText(passwordEdit_);
+    const auto format = static_cast<size_t>(SendMessageW(streamFormatCombo_, CB_GETCURSEL, 0, 0));
+    config.streamFormat = format < streamFormats_.size() ? streamFormats_[format] : defaults.streamFormat;
+    const int maxBitRate = _wtoi(GetText(maxBitRateEdit_).c_str());
+    config.maxBitRate = maxBitRate > 0 ? maxBitRate : defaults.maxBitRate;
+    config.scrobble = IsChecked(scrobbleCheck_);
+    config.autoRefresh = IsChecked(autoRefreshCheck_);
+    config.ignoreTlsCertificateErrors = IsChecked(ignoreTlsCertificateErrorsCheck_);
+    config.debugLogging = IsChecked(debugLoggingCheck_);
     return config;
 }
 
 void SubsonicOptionsFrame::SaveFromControls() {
     const SubsonicConfig config = ReadFromControls();
-    const SubsonicConfig previousConfig = LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig());
-    if (SameOptionsConfig(config, previousConfig)) {
-        SetStatus(L"");
-        return;
-    }
-
-    if (!previousConfig.ignoreTlsCertificateErrors && config.ignoreTlsCertificateErrors) {
-        MessageBoxW(host_,
-            L10n::Text(L"已禁用 TLS 证书校验。仅建议在受信任的自签名开发服务器上使用。",
-                L"TLS certificate validation is disabled. Use this only for a trusted self-signed development server."),
-            L"AIMP Subsonic " AIMP_SUBSONIC_VERSION,
-            MB_OK | MB_ICONWARNING);
+    const SubsonicConfig previous = LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig());
+    if (!previous.ignoreTlsCertificateErrors && config.ignoreTlsCertificateErrors) {
+        MessageBoxW(host_, Tr(L"HTTPS certificate checks are now off. Use this only with your own server on a network you trust.",
+            L"Проверка сертификатов HTTPS отключена. Используйте это только со своим сервером в доверенной сети.",
+            L"已禁用 HTTPS 证书校验。请仅在受信任网络中的自有服务器上使用。"), kMessageTitle, MB_OK | MB_ICONWARNING);
     }
     if (SavePluginConfig(core_.get(), config)) {
-        if (plugin_) {
-            plugin_->ApplyConfigFromOptions(config);
-        }
-        SetStatus(L10n::Text(L"已保存", L"Saved"));
+        apply_(config);
     } else {
-        SetStatus(L10n::Text(L"保存失败", L"Save failed"));
+        SetStatus(Status::Error, Tr(L"Could not save the settings.", L"Не удалось сохранить настройки.", L"保存失败。"));
     }
 }
 
 void SubsonicOptionsFrame::TestConnection() {
     const SubsonicConfig config = ReadFromControls();
     if (config.serverUrl.empty() || config.username.empty() || config.password.empty()) {
-        SetStatus(L10n::Text(L"请填写服务器地址、用户名和密码", L"Fill server URL, username, and password"));
-        MessageBoxW(host_, L10n::Text(L"请先填写服务器地址、用户名和密码。", L"Fill server URL, username, and password first."), L"AIMP Subsonic " AIMP_SUBSONIC_VERSION, MB_OK | MB_ICONWARNING);
+        SetStatus(Status::Error, Tr(L"Fill in the server address, username and password.",
+            L"Укажите адрес сервера, имя пользователя и пароль.", L"请填写服务器地址、用户名和密码。"));
         return;
     }
-
-    SetStatus(L10n::Text(L"正在测试…", L"Testing..."));
-    const bool ok = plugin_ ? plugin_->TestSubsonicConfig(config) : SubsonicClient(config).Ping();
-    SetStatus(ok ? L10n::Text(L"连接成功", L"Connection OK") : L10n::Text(L"连接失败", L"Connection failed"));
-    MessageBoxW(host_, ok ? L10n::Text(L"Subsonic ping 成功。", L"Subsonic ping succeeded.") : L10n::Text(L"Subsonic ping 失败。如需要详细信息，请启用调试日志。", L"Subsonic ping failed. Enable Debug logging for details."),
-        L"AIMP Subsonic " AIMP_SUBSONIC_VERSION, MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONERROR));
+    SetStatus(Status::Neutral, Tr(L"Connecting\x2026", L"Подключение\x2026", L"正在连接\x2026"));
+    EnableWindow(testButton_, FALSE);
+    test_(config, [this, generation = ++testGeneration_](bool ok, std::wstring error) {
+        if (!host_ || generation != testGeneration_) {
+            return; // the page was closed or reloaded meanwhile
+        }
+        EnableWindow(testButton_, TRUE);
+        SetStatus(ok ? Status::Ok : Status::Error,
+            ok ? Tr(L"Connected.", L"Подключение установлено.", L"连接成功。") : error);
+    });
 }
 
-void SubsonicOptionsFrame::RedrawFrame() {
-    if (!host_) {
-        return;
-    }
-    RedrawWindow(host_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+void SubsonicOptionsFrame::SetStatus(Status status, const std::wstring& text) {
+    status_ = status;
+    SetWindowTextW(statusLabel_, text.c_str());
+    // One line or two, centred on the button's row.
+    RECT need{0, 0, statusArea_.right - statusArea_.left, 0};
+    const HDC dc = GetDC(host_);
+    const HGDIOBJ previousFont = SelectObject(dc, font_);
+    DrawTextW(dc, text.c_str(), -1, &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, previousFont);
+    ReleaseDC(host_, dc);
+    const int height = std::min<int>(need.bottom, statusArea_.bottom - statusArea_.top);
+    MoveWindow(statusLabel_, statusArea_.left, (statusArea_.top + statusArea_.bottom - height) / 2,
+        statusArea_.right - statusArea_.left, height, TRUE);
+    InvalidateRect(host_, &statusArea_, TRUE); // the label is transparent: the page wipes the old text
+}
+
+void SubsonicOptionsFrame::UpdateBitRateEnabled() {
+    // Original files are sent as they are; a bitrate limit applies to transcoding only.
+    const auto format = static_cast<size_t>(SendMessageW(streamFormatCombo_, CB_GETCURSEL, 0, 0));
+    const BOOL transcoding = format >= streamFormats_.size() || _wcsicmp(streamFormats_[format].c_str(), L"raw") != 0;
+    EnableWindow(maxBitRateLabel_, transcoding);
+    EnableWindow(maxBitRateEdit_, transcoding);
 }
 
 void SubsonicOptionsFrame::MarkModified() {
@@ -940,104 +544,24 @@ void SubsonicOptionsFrame::MarkModified() {
     }
 }
 
-void SubsonicOptionsFrame::SetStatus(const std::wstring& value) {
-    if (uiStatusLabel_) {
-        IAIMPString* text = MakeAimpString(core_.get(), value);
-        if (text) {
-            uiStatusLabel_->SetValueAsObject(AIMPUI_LABEL_PROPID_TEXT, text);
-            text->Release();
+void SubsonicOptionsFrame::UpdateTheme(COLORREF background) {
+    const int r = GetRValue(background);
+    const int g = GetGValue(background);
+    const int b = GetBValue(background);
+    const bool dark = dark_ = r * 299 + g * 587 + b * 114 < 128 * 1000;
+    backgroundColor_ = background;
+    textColor_ = dark ? RGB(240, 240, 240) : RGB(0, 0, 0);
+    // Themed check boxes look like AIMP's, but draw black text whatever the page says: on a dark page they go plain.
+    for (HWND check : {showPasswordCheck_, scrobbleCheck_, autoRefreshCheck_, ignoreTlsCertificateErrorsCheck_, debugLoggingCheck_}) {
+        if (check) {
+            SetWindowTheme(check, dark ? L"" : nullptr, dark ? L"" : nullptr);
         }
-        return;
     }
-    SetControlText(statusLabel_, value);
-}
-
-void SubsonicOptionsFrame::UpdateTheme() {
-    darkTheme_ = IsSystemDarkMode();
-    if (darkTheme_) {
-        backgroundColor_ = RGB(34, 34, 34);
-        textColor_ = RGB(245, 245, 245);
-        hintTextColor_ = RGB(210, 210, 210);
-        editBackgroundColor_ = RGB(45, 45, 45);
-        editTextColor_ = RGB(255, 255, 255);
-    } else {
-        backgroundColor_ = RGB(255, 255, 255);
-        textColor_ = RGB(0, 0, 0);
-        hintTextColor_ = RGB(80, 80, 80);
-        editBackgroundColor_ = RGB(255, 255, 255);
-        editTextColor_ = RGB(0, 0, 0);
-    }
-    DestroyThemeBrushes();
-    backgroundBrush_ = CreateSolidBrush(backgroundColor_);
-    editBackgroundBrush_ = CreateSolidBrush(editBackgroundColor_);
-
-    LogInfo(L"Subsonic options theme updated. Mode=" + std::wstring(darkTheme_ ? L"dark" : L"light"));
-}
-
-void SubsonicOptionsFrame::DestroyThemeBrushes() {
+    editBackgroundColor_ = dark ? RGB(std::min(r + 16, 255), std::min(g + 16, 255), std::min(b + 16, 255)) : RGB(255, 255, 255);
     if (backgroundBrush_) {
         DeleteObject(backgroundBrush_);
-        backgroundBrush_ = nullptr;
-    }
-    if (editBackgroundBrush_) {
         DeleteObject(editBackgroundBrush_);
-        editBackgroundBrush_ = nullptr;
     }
-}
-
-HWND SubsonicOptionsFrame::CreateLabel(const std::wstring& caption) {
-    HWND hwnd = CreateWindowExW(0, L"STATIC", caption.c_str(), WS_CHILD | WS_VISIBLE,
-        0, 0, 0, 0, host_, nullptr, g_moduleHandle, nullptr);
-    ApplyDefaultFont(hwnd);
-    labels_.push_back(hwnd);
-    return hwnd;
-}
-
-HWND SubsonicOptionsFrame::CreateHint(const std::wstring& caption) {
-    HWND hwnd = CreateWindowExW(0, L"STATIC", caption.c_str(), WS_CHILD | WS_VISIBLE,
-        0, 0, 0, 0, host_, nullptr, g_moduleHandle, nullptr);
-    ApplyDefaultFont(hwnd);
-    hints_.push_back(hwnd);
-    return hwnd;
-}
-
-HWND SubsonicOptionsFrame::CreateGroupBox(const std::wstring& caption) {
-    HWND hwnd = CreateWindowExW(0, L"BUTTON", caption.c_str(),
-        WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-        0, 0, 0, 0, host_, nullptr, g_moduleHandle, nullptr);
-    ApplyDefaultFont(hwnd);
-    DisableVisualTheme(hwnd);
-    return hwnd;
-}
-
-HWND SubsonicOptionsFrame::CreateEdit(int id, DWORD style) {
-    HWND hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | style,
-        0, 0, 0, 0, host_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_moduleHandle, nullptr);
-    ApplyDefaultFont(hwnd);
-    return hwnd;
-}
-
-HWND SubsonicOptionsFrame::CreateButton(int id, const std::wstring& caption) {
-    HWND hwnd = CreateWindowExW(0, L"BUTTON", caption.c_str(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        0, 0, 0, 0, host_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_moduleHandle, nullptr);
-    ApplyDefaultFont(hwnd);
-    return hwnd;
-}
-
-std::wstring SubsonicOptionsFrame::GetControlText(HWND hwnd) const {
-    if (!hwnd) {
-        return {};
-    }
-    const int length = GetWindowTextLengthW(hwnd);
-    std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1);
-    GetWindowTextW(hwnd, buffer.data(), static_cast<int>(buffer.size()));
-    return std::wstring(buffer.data());
-}
-
-void SubsonicOptionsFrame::SetControlText(HWND hwnd, const std::wstring& text) {
-    if (hwnd) {
-        SetWindowTextW(hwnd, text.c_str());
-    }
+    backgroundBrush_ = CreateSolidBrush(backgroundColor_);
+    editBackgroundBrush_ = CreateSolidBrush(editBackgroundColor_);
 }

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(AimpSubsonicPlugin LANGUAGES CXX)
+project(AimpSubsonicPlugin LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,16 +10,16 @@ if(NOT WIN32)
   message(FATAL_ERROR "AIMP plugins can only be built for Windows.")
 endif()
 
-set(AIMP_SDK_DIR "" CACHE PATH "Path to the extracted AIMP SDK root, for example C:/SDK/AIMP_v5.40")
-set(AIMP_SDK_AUTO_DOWNLOAD ON CACHE BOOL "Download the official AIMP SDK v5.40 if it is not found locally")
+set(AIMP_SDK_DIR "" CACHE PATH "Path to the extracted AIMP SDK root, for example C:/SDK/AIMP_v6.00")
+set(AIMP_SDK_AUTO_DOWNLOAD ON CACHE BOOL "Download the official AIMP SDK v6.00 if it is not found locally")
 
 set(_aimp_sdk_candidates
   "${AIMP_SDK_DIR}"
   "$ENV{AIMP_SDK_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/aimp_sdk"
-  "${CMAKE_BINARY_DIR}/_deps/aimp_sdk_v540"
-  "$ENV{TEMP}/aimp_sdk_v540"
-  "$ENV{TMP}/aimp_sdk_v540"
+  "${CMAKE_BINARY_DIR}/_deps/aimp_sdk_v600"
+  "$ENV{TEMP}/aimp_sdk_v600"
+  "$ENV{TMP}/aimp_sdk_v600"
 )
 
 foreach(_candidate IN LISTS _aimp_sdk_candidates)
@@ -30,16 +30,16 @@ foreach(_candidate IN LISTS _aimp_sdk_candidates)
 endforeach()
 
 if((NOT AIMP_SDK_DIR OR NOT EXISTS "${AIMP_SDK_DIR}/Sources/Cpp/apiPlugin.h") AND AIMP_SDK_AUTO_DOWNLOAD)
-  set(_aimp_sdk_zip "${CMAKE_BINARY_DIR}/_deps/aimp_sdk_v540.zip")
-  set(_aimp_sdk_extract "${CMAKE_BINARY_DIR}/_deps/aimp_sdk_v540")
+  set(_aimp_sdk_zip "${CMAKE_BINARY_DIR}/_deps/aimp_sdk_v600.zip")
+  set(_aimp_sdk_extract "${CMAKE_BINARY_DIR}/_deps/aimp_sdk_v600")
   file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_deps")
-  message(STATUS "Downloading AIMP SDK v5.40...")
+  message(STATUS "Downloading AIMP SDK v6.00...")
   # aimp.ru republishes the SDK zip in place. Verify any new checksum against
   # the official SDK download page before updating this pin.
   file(DOWNLOAD
-    "https://aimp.ru/?do=download.file&id=15"
+    "https://aimp.ru/?do=download.file&id=35"
     "${_aimp_sdk_zip}"
-    EXPECTED_HASH SHA256=5ecf7225f522a4c2de45b7b958d0edb4363b218caccfd141289bd5e675bb50d1
+    EXPECTED_HASH SHA256=617bcd6fba15a4d1f7f8e679b43d17d816a2e651eafec8f36043c3fab0f84c6d
     TLS_VERIFY ON
     SHOW_PROGRESS
   )
@@ -63,18 +63,17 @@ add_library(aimp_subsonic SHARED
   src/Config.cpp
   src/Diagnostics.cpp
   src/DllMain.cpp
+  src/LibraryIndex.cpp
   src/PlaybackTracker.cpp
   src/PlaylistBridge.cpp
   src/SimpleJson.cpp
-  src/CoverArtCache.cpp
   src/SubsonicAlbumArtProvider.cpp
   src/SubsonicClient.cpp
   src/SubsonicFileInfoProvider.cpp
-  src/SubsonicLibraryNodes.cpp
   src/SubsonicMusicLibrary.cpp
   src/SubsonicOptionsFrame.cpp
-  src/SubsonicRepository.cpp
   src/Url.cpp
+  src/Version.rc
   src/i18n.cpp
 )
 
@@ -96,6 +95,7 @@ target_link_libraries(aimp_subsonic PRIVATE
   crypt32
   shell32
   ole32
+  uxtheme
 )
 
 set_target_properties(aimp_subsonic PROPERTIES
@@ -110,18 +110,53 @@ if(MSVC)
 endif()
 
 add_executable(aimp_subsonic_load_tests EXCLUDE_FROM_ALL tests/PluginLoadTests.cpp)
+target_include_directories(aimp_subsonic_load_tests PRIVATE "${AIMP_SDK_CPP_DIR}")
 
-add_executable(aimp_subsonic_node_tests EXCLUDE_FROM_ALL
-  tests/SubsonicLibraryNodesTests.cpp
-  src/SubsonicLibraryNodes.cpp
+# Everything that can be exercised without a running AIMP.
+add_executable(aimp_subsonic_logic_tests EXCLUDE_FROM_ALL
+  tests/LogicTests.cpp
+  src/AimpString.cpp
+  src/ComBase.cpp
+  src/Config.cpp
+  src/Diagnostics.cpp
+  src/LibraryIndex.cpp
+  src/PlaybackTracker.cpp
+  src/PlaylistBridge.cpp
+  src/SimpleJson.cpp
+  src/SubsonicClient.cpp
+  src/Url.cpp
+  src/i18n.cpp
 )
 
-target_include_directories(aimp_subsonic_node_tests PRIVATE
+target_include_directories(aimp_subsonic_logic_tests PRIVATE
+  "${AIMP_SDK_CPP_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
+target_compile_definitions(aimp_subsonic_logic_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_link_libraries(aimp_subsonic_logic_tests PRIVATE winhttp advapi32 crypt32 user32 ws2_32)
+
 if(MSVC)
-  target_compile_options(aimp_subsonic_node_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+  target_compile_options(aimp_subsonic_logic_tests PRIVATE /W4 /permissive- /EHsc /utf-8 /wd4100)
+endif()
+
+# The options page in a plain window: layout at each scale, load, save, cancel.
+add_executable(aimp_subsonic_options_tests EXCLUDE_FROM_ALL
+  tests/OptionsFrameTests.cpp
+  src/AimpString.cpp
+  src/ComBase.cpp
+  src/Config.cpp
+  src/Diagnostics.cpp
+  src/SimpleJson.cpp
+  src/SubsonicOptionsFrame.cpp
+  src/Url.cpp
+  src/i18n.cpp
+)
+target_include_directories(aimp_subsonic_options_tests PRIVATE "${AIMP_SDK_CPP_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(aimp_subsonic_options_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_link_libraries(aimp_subsonic_options_tests PRIVATE advapi32 crypt32 user32 gdi32 uxtheme)
+if(MSVC)
+  target_compile_options(aimp_subsonic_options_tests PRIVATE /W4 /permissive- /EHsc /utf-8 /wd4100)
 endif()
 
 add_executable(aimp_subsonic_json_tests EXCLUDE_FROM_ALL

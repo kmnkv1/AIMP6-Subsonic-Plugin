@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 #include <windows.h>
 
@@ -122,7 +123,17 @@ void LogInfo(const std::wstring& message) {
     if (!g_debugLoggingEnabled.load()) {
         return;
     }
-    const auto path = std::filesystem::path(PluginDirectory()) / L"aimp_subsonic.log";
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    const auto path = DataDirectory() / L"aimp_subsonic.log";
+    static bool trimmed = false;
+    if (!trimmed) {
+        trimmed = true;
+        std::error_code ec;
+        if (std::filesystem::file_size(path, ec) > 4 * 1024 * 1024 && !ec) {
+            std::filesystem::remove(path, ec);
+        }
+    }
     std::ofstream file(path, std::ios::binary | std::ios::app);
     if (!file) {
         return;

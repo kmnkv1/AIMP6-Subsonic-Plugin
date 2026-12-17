@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   build:
+    # AIMP 6 ships for x86, x86-64 and arm64ec. x64 and x86 are built and tested here;
+    # only the x64 build has been tried in a running AIMP. arm64ec is not built.
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -25,41 +27,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check that header, changelog and tag name the same version
+        shell: pwsh
+        run: ./.github/check-version.ps1 -Tag $(if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' })
+
       - name: Cache AIMP SDK
         uses: actions/cache@v4
         with:
-          path: build/_deps/aimp_sdk_v540.zip
-          key: aimp-sdk-v540-${{ hashFiles('CMakeLists.txt') }}
+          path: build/_deps/aimp_sdk_v600.zip
+          key: aimp-sdk-v600-${{ hashFiles('CMakeLists.txt') }}
 
       - name: Configure
         # No -G: let CMake pick the newest Visual Studio on the runner image.
         run: cmake -S . -B build -A ${{ matrix.platform }}
 
-      - name: Build plugin
-        run: cmake --build build --config Release --target aimp_subsonic
-
-      - name: Build tests
-        run: cmake --build build --config Release --target aimp_subsonic_load_tests aimp_subsonic_node_tests aimp_subsonic_security_tests aimp_subsonic_json_tests
+      - name: Build plugin and tests
+        run: cmake --build build --config Release --target aimp_subsonic aimp_subsonic_load_tests aimp_subsonic_logic_tests aimp_subsonic_security_tests aimp_subsonic_json_tests aimp_subsonic_options_tests
 
       - name: Run tests
+        shell: pwsh
         run: |
           $plugin = (Resolve-Path .\build\Release\aimp_subsonic.dll).Path
           & .\build\Release\aimp_subsonic_load_tests.exe $plugin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($test in @('node', 'security', 'json')) {
+          foreach ($test in @('logic', 'security', 'json', 'options')) {
             & ".\build\Release\aimp_subsonic_${test}_tests.exe"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Stage artifact
+        shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path stage\aimp_subsonic | Out-Null
-          Copy-Item build\Release\aimp_subsonic.dll stage\aimp_subsonic\
-          Copy-Item README.md, CHANGELOG.md stage\aimp_subsonic\
+          Copy-Item build\Release\aimp_subsonic.dll, README.md, README.ru.md, CHANGELOG.md stage\aimp_subsonic\
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
+          # Unpacks as aimp_subsonic\aimp_subsonic.dll, ready for AIMP's Plugins folder.
           name: aimp_subsonic-${{ matrix.arch }}
           path: stage/
           if-no-files-found: error
@@ -76,17 +81,12 @@ jobs:
         with:
           path: artifacts
 
-      - name: Zip artifacts
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cd artifacts
-          for dir in aimp_subsonic-*; do
-            (cd "$dir" && zip -r "../${dir}.zip" .)
+          for arch in x64 x86; do
+            (cd "artifacts/aimp_subsonic-$arch" && zip -r "../../aimp_subsonic-${GITHUB_REF_NAME}-$arch.zip" aimp_subsonic)
           done
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*.zip
-          fail_on_unmatched_files: true
-          draft: true
-          generate_release_notes: true
+          gh release create "$GITHUB_REF_NAME" aimp_subsonic-"${GITHUB_REF_NAME}"-x64.zip aimp_subsonic-"${GITHUB_REF_NAME}"-x86.zip \
+            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "$GITHUB_REF_NAME"

@@ -1,14 +1,19 @@
 #pragma once
 
-// Lightweight UI-language helper for user-facing strings.
-// Chinese Windows UI renders Chinese text; anything else falls back to English.
+#include <string>
+
+// UI strings in English, Russian and Chinese. The language follows AIMP's
+// own interface language and falls back to the Windows UI language.
 
 namespace L10n {
 
-// True when the current Windows UI language is Chinese (Simplified or Traditional).
-bool IsChineseUi();
+enum class Lang { En, Ru, Zh };
 
-// Returns zh when the UI is Chinese, otherwise en.
-const wchar_t* Text(const wchar_t* zh, const wchar_t* en);
+// aimpLanguage is the name of AIMP's language file, e.g. "russian.lng"; empty means unknown.
+Lang Detect(const std::wstring& aimpLanguage);
+void SetLanguage(Lang lang);
+Lang Language();
+
+const wchar_t* Tr(const wchar_t* en, const wchar_t* ru, const wchar_t* zh);
 
 } // namespace L10n

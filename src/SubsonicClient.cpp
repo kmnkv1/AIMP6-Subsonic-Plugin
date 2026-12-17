@@ -1,10 +1,12 @@
 #include "SubsonicClient.h"
 
+#include "i18n.h"
+
 #include <algorithm>
-#include <fstream>
 #include <chrono>
+#include <fstream>
 #include <utility>
-#include <vector>
+
 #include <windows.h>
 #include <winhttp.h>
 
@@ -12,393 +14,306 @@
 #include "Url.h"
 #include "Version.h"
 
+using L10n::Tr;
+
 namespace {
 
-struct HttpResponse {
-    DWORD status{0};
-    std::string body;
-    std::wstring error;
-};
+// A home server that is switched off or out of reach must not stall anything
+// for long: fail the connect quickly and skip the network for a while after.
+constexpr int kResolveTimeoutMs = 4000;
+constexpr int kConnectTimeoutMs = 4000;
+constexpr int kSendTimeoutMs = 15000;
+constexpr int kReceiveTimeoutMs = 30000;
+constexpr unsigned long long kOfflineBackoffMs = 15000;
 
-DWORD InsecureTlsFlags() {
-    return SECURITY_FLAG_IGNORE_UNKNOWN_CA |
-        SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
-        SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-        SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-}
-
-bool IsSubsonicOk(const HttpResponse& response) {
-    return response.status >= 200 && response.status < 300 &&
-        JsonGetString(response.body, "status").value_or("") == "ok";
-}
-
-std::optional<URL_COMPONENTS> CrackUrl(const std::wstring& url, std::wstring& host, std::wstring& path) {
-    URL_COMPONENTS components{};
-    components.dwStructSize = sizeof(components);
-    components.dwSchemeLength = static_cast<DWORD>(-1);
-    components.dwHostNameLength = static_cast<DWORD>(-1);
-    components.dwUrlPathLength = static_cast<DWORD>(-1);
-    components.dwExtraInfoLength = static_cast<DWORD>(-1);
-
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &components)) {
-        return std::nullopt;
-    }
-
-    host.assign(components.lpszHostName, components.dwHostNameLength);
-    path.assign(components.lpszUrlPath, components.dwUrlPathLength);
-    if (components.dwExtraInfoLength > 0) {
-        path.append(components.lpszExtraInfo, components.dwExtraInfoLength);
-    }
-    return components;
-}
-
-void ApplyTlsOptions(HINTERNET request, bool ignoreTlsCertificateErrors) {
-    if (!request || !ignoreTlsCertificateErrors) {
-        return;
-    }
-    DWORD flags = InsecureTlsFlags();
-    if (WinHttpSetOption(request, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags))) {
-        LogInfo(L"WinHTTP TLS certificate validation disabled for this request.");
-    } else {
-        LogInfo(FormatLastWindowsError(L"WinHTTP failed to disable TLS certificate validation"));
-    }
-}
-
-HttpResponse HttpGet(const std::wstring& url, bool ignoreTlsCertificateErrors) {
-    HttpResponse response;
-    LogInfo(L"HTTP GET: " + RedactSensitiveUrl(url));
-    std::wstring host;
-    std::wstring path;
-    const auto components = CrackUrl(url, host, path);
-    if (!components) {
-        response.error = L"Cannot parse URL.";
-        return response;
-    }
-
-    HINTERNET session = WinHttpOpen(AIMP_SUBSONIC_USER_AGENT, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) {
-        response.error = FormatLastWindowsError(L"WinHttpOpen failed");
-        return response;
-    }
-
-    HINTERNET connect = WinHttpConnect(session, host.c_str(), components->nPort, 0);
-    HINTERNET request = nullptr;
-    if (connect) {
-        const DWORD flags = components->nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-        request = WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-        if (components->nScheme == INTERNET_SCHEME_HTTPS) {
-            ApplyTlsOptions(request, ignoreTlsCertificateErrors);
-        }
-    }
-
-    if (!connect) {
-        response.error = FormatLastWindowsError(L"WinHttpConnect failed");
-    } else if (!request) {
-        response.error = FormatLastWindowsError(L"WinHttpOpenRequest failed");
-    } else if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-            WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
-        response.error = FormatLastWindowsError(L"WinHttpSendRequest failed");
-    } else if (!WinHttpReceiveResponse(request, nullptr)) {
-        response.error = FormatLastWindowsError(L"WinHttpReceiveResponse failed");
-    } else {
-        DWORD statusSize = sizeof(response.status);
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX, &response.status, &statusSize, WINHTTP_NO_HEADER_INDEX);
-
-        DWORD available = 0;
-        while (WinHttpQueryDataAvailable(request, &available) && available > 0) {
-            std::vector<char> buffer(available);
-            DWORD read = 0;
-            if (!WinHttpReadData(request, buffer.data(), available, &read) || read == 0) {
-                break;
-            }
-            response.body.append(buffer.data(), buffer.data() + read);
-        }
-    }
-
-    if (request) WinHttpCloseHandle(request);
-    if (connect) WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
-    if (response.error.empty()) {
-        LogInfo(L"HTTP GET completed. Status=" + std::to_wstring(response.status) +
-            L", Bytes=" + std::to_wstring(response.body.size()));
-    } else {
-        LogInfo(L"HTTP GET failed. " + response.error);
-    }
-    return response;
-}
-
-bool HttpDownloadToFile(const std::wstring& url, const std::filesystem::path& destination, bool ignoreTlsCertificateErrors) {
-    LogInfo(L"HTTP download: " + RedactSensitiveUrl(url) + L" -> " + destination.wstring());
-    std::wstring host;
-    std::wstring path;
-    const auto components = CrackUrl(url, host, path);
-    if (!components) {
-        LogInfo(L"HTTP file download failed: cannot parse URL.");
-        return false;
-    }
-    std::filesystem::create_directories(destination.parent_path());
-    std::ofstream file(destination, std::ios::binary | std::ios::trunc);
-    if (!file) {
-        return false;
-    }
-
-    HINTERNET session = WinHttpOpen(AIMP_SUBSONIC_USER_AGENT, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) {
-        LogInfo(FormatLastWindowsError(L"HTTP file download failed: WinHttpOpen failed"));
-        return false;
-    }
-
-    HINTERNET connect = WinHttpConnect(session, host.c_str(), components->nPort, 0);
-    HINTERNET request = nullptr;
-    bool ok = false;
-    if (connect) {
-        const DWORD flags = components->nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-        request = WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-        if (components->nScheme == INTERNET_SCHEME_HTTPS) {
-            ApplyTlsOptions(request, ignoreTlsCertificateErrors);
-        }
-    }
-
-    if (!connect) {
-        LogInfo(FormatLastWindowsError(L"HTTP file download failed: WinHttpConnect failed"));
-    } else if (!request) {
-        LogInfo(FormatLastWindowsError(L"HTTP file download failed: WinHttpOpenRequest failed"));
-    } else if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-            WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
-        LogInfo(FormatLastWindowsError(L"HTTP file download failed: WinHttpSendRequest failed"));
-    } else if (!WinHttpReceiveResponse(request, nullptr)) {
-        LogInfo(FormatLastWindowsError(L"HTTP file download failed: WinHttpReceiveResponse failed"));
-    } else {
-        DWORD status = 0;
-        DWORD statusSize = sizeof(status);
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
-        ok = status >= 200 && status < 300;
-
-        DWORD available = 0;
-        while (ok && WinHttpQueryDataAvailable(request, &available) && available > 0) {
-            std::vector<char> buffer(available);
-            DWORD read = 0;
-            if (!WinHttpReadData(request, buffer.data(), available, &read) || read == 0) {
-                break;
-            }
-            file.write(buffer.data(), static_cast<std::streamsize>(read));
-            ok = static_cast<bool>(file);
-        }
-    }
-
-    if (request) WinHttpCloseHandle(request);
-    if (connect) WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
-
-    if (!ok) {
-        file.close();
-        std::error_code ignored;
-        std::filesystem::remove(destination, ignored);
-        LogInfo(L"HTTP download failed; partial file removed.");
-    } else {
-        file.flush();
-        std::error_code ignored;
-        LogInfo(L"HTTP download completed. Bytes=" + std::to_wstring(std::filesystem::file_size(destination, ignored)));
-    }
-    return ok;
+bool IsConnectFailure(DWORD error) {
+    return error == ERROR_WINHTTP_CANNOT_CONNECT ||
+        error == ERROR_WINHTTP_NAME_NOT_RESOLVED ||
+        error == ERROR_WINHTTP_TIMEOUT ||
+        error == ERROR_WINHTTP_CONNECTION_ERROR;
 }
 
 } // namespace
 
 SubsonicClient::SubsonicClient(SubsonicConfig config)
     : config_(std::move(config)) {
+    // The salt is public by design; deriving it from the account keeps URLs stable.
+    const std::wstring salt = Md5Hex(L"aimp-subsonic|" + config_.serverUrl + L"|" + config_.username).substr(0, 16);
+    authQuery_ = L"u=" + UrlEncode(config_.username) +
+        L"&t=" + Md5Hex(config_.password + salt) +
+        L"&s=" + salt +
+        L"&v=1.16.1&c=aimp-subsonic&f=json";
+
+    session_ = WinHttpOpen(AIMP_SUBSONIC_USER_AGENT, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (session_) {
+        WinHttpSetTimeouts(session_, kResolveTimeoutMs, kConnectTimeoutMs, kSendTimeoutMs, kReceiveTimeoutMs);
+    }
 }
 
-bool SubsonicClient::Ping() const {
-    const auto response = HttpGet(ApiUrl(L"ping", L""), config_.ignoreTlsCertificateErrors);
-    const bool ok = IsSubsonicOk(response);
-    if (!ok) {
-        std::wstring message = L"Subsonic ping failed.";
-        if (!response.error.empty()) {
-            message += L" " + response.error;
-        } else {
-            message += L" HTTP status: " + std::to_wstring(response.status) + L".";
+SubsonicClient::~SubsonicClient() {
+    Abort();
+    if (session_) {
+        WinHttpCloseHandle(session_);
+    }
+}
+
+void SubsonicClient::Abort() {
+    aborted_ = true;
+    std::vector<void*> requests;
+    {
+        std::lock_guard lock(requestsMutex_);
+        requests.swap(activeRequests_);
+    }
+    // Closing a request handle makes the blocked WinHTTP call in the other thread return.
+    for (void* request : requests) {
+        WinHttpCloseHandle(request);
+    }
+}
+
+SubsonicClient::Response SubsonicClient::Get(const std::wstring& url, const std::filesystem::path* saveTo) const {
+    Response response;
+    if (aborted_ || !session_) {
+        response.error = L"Client is shut down.";
+        return response;
+    }
+    if (GetTickCount64() < offlineUntil_.load()) {
+        response.error = Tr(L"The server cannot be reached.", L"Сервер недоступен.", L"无法连接到服务器。");
+        return response;
+    }
+    LogInfo(L"HTTP GET: " + RedactSensitiveUrl(url));
+
+    URL_COMPONENTS components{};
+    components.dwStructSize = sizeof(components);
+    components.dwHostNameLength = static_cast<DWORD>(-1);
+    components.dwUrlPathLength = static_cast<DWORD>(-1);
+    components.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &components)) {
+        response.error = L"Cannot parse the server URL.";
+        return response;
+    }
+    const std::wstring host(components.lpszHostName, components.dwHostNameLength);
+    std::wstring path(components.lpszUrlPath, components.dwUrlPathLength);
+    path.append(components.lpszExtraInfo, components.dwExtraInfoLength);
+    const bool https = components.nScheme == INTERNET_SCHEME_HTTPS;
+
+    HINTERNET connect = WinHttpConnect(session_, host.c_str(), components.nPort, 0);
+    HINTERNET request = connect
+        ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+            WINHTTP_DEFAULT_ACCEPT_TYPES, https ? WINHTTP_FLAG_SECURE : 0)
+        : nullptr;
+    if (request) {
+        if (https && config_.ignoreTlsCertificateErrors) {
+            DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
+                SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(request, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags));
         }
-        LogInfo(message);
+        std::lock_guard lock(requestsMutex_);
+        activeRequests_.push_back(request);
     }
-    return ok;
+
+    std::ofstream file;
+    if (!request) {
+        response.error = FormatLastWindowsError(L"WinHTTP could not create the request");
+    } else if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request, nullptr)) {
+        const DWORD error = GetLastError();
+        if (IsConnectFailure(error)) {
+            offlineUntil_ = GetTickCount64() + kOfflineBackoffMs;
+        }
+        SetLastError(error);
+        response.error = error == ERROR_WINHTTP_TIMEOUT
+            ? Tr(L"The server did not answer in time.", L"Сервер не ответил вовремя.", L"服务器响应超时。")
+            : IsConnectFailure(error)
+                ? Tr(L"The server cannot be reached.", L"Сервер недоступен.", L"无法连接到服务器。")
+                : FormatLastWindowsError(L"Request failed");
+    } else {
+        DWORD status = 0;
+        DWORD statusSize = sizeof(status);
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+        response.status = status;
+        const bool ok = status >= 200 && status < 300;
+        if (ok && saveTo) {
+            file.open(*saveTo, std::ios::binary | std::ios::trunc);
+        }
+        char buffer[16 * 1024];
+        DWORD read = 0;
+        bool first = true;
+        for (;;) {
+            if (!WinHttpReadData(request, buffer, sizeof(buffer), &read)) {
+                // A body cut short must not pass for a complete, smaller library.
+                response.error = Tr(L"The connection broke while reading the answer.",
+                    L"Соединение оборвалось при чтении ответа.", L"读取响应时连接中断。");
+                break;
+            }
+            if (read == 0) {
+                break;
+            }
+            if (first && saveTo && (buffer[0] == '{' || buffer[0] == '<')) {
+                // Subsonic reports errors as a JSON/XML document with HTTP 200.
+                response.error = L"The server returned an error document instead of a file.";
+                break;
+            }
+            first = false;
+            if (file.is_open()) {
+                file.write(buffer, read);
+            } else {
+                response.body.append(buffer, read);
+            }
+        }
+        if (!ok) {
+            response.error = Tr(L"The server answered with HTTP error ", L"Сервер ответил ошибкой HTTP ", L"服务器返回 HTTP 错误 ") + std::to_wstring(status) + L".";
+        } else if (!response.error.empty()) {
+            // keep the read error
+        } else if (saveTo && !file) {
+            response.error = L"Cannot write " + saveTo->wstring();
+        }
+    }
+
+    if (request) {
+        // Abort() may have closed the handle already; close it only if it is still ours.
+        std::lock_guard lock(requestsMutex_);
+        const auto it = std::find(activeRequests_.begin(), activeRequests_.end(), request);
+        if (it != activeRequests_.end()) {
+            activeRequests_.erase(it);
+            WinHttpCloseHandle(request);
+        }
+    }
+    if (connect) {
+        WinHttpCloseHandle(connect);
+    }
+    if (aborted_ && response.error.empty()) {
+        response.error = L"Canceled.";
+    }
+    LogInfo(response.error.empty()
+        ? L"HTTP GET completed. Status=" + std::to_wstring(response.status) + L", Bytes=" + std::to_wstring(response.body.size())
+        : L"HTTP GET failed. " + response.error);
+    return response;
 }
 
-std::vector<TrackInfo> SubsonicClient::GetStarredSongs() const {
-    const auto response = HttpGet(ApiUrl(L"getStarred2", L""), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getStarred2 failed. HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
+std::optional<std::string> SubsonicClient::Call(const std::wstring& method, const std::wstring& query, std::wstring* error) const {
+    Response response = Get(ApiUrl(method, query));
+    if (response.error.empty()) {
+        const size_t last = response.body.find_last_not_of(" \r\n\t");
+        if (last == std::string::npos || response.body[last] != '}' || response.body.find("subsonic-response") == std::string::npos) {
+            response.error = Tr(L"The answer is not from a Subsonic server. Check the address.",
+                L"Ответ не похож на сервер Subsonic. Проверьте адрес.", L"响应不是来自 Subsonic 服务器，请检查地址。");
+        } else if (JsonGetString(response.body, "status").value_or("") != "ok") {
+            const auto message = JsonGetString(response.body, "message");
+            response.error = Tr(L"The server refused the request", L"Сервер отклонил запрос", L"服务器拒绝了请求") +
+                (message ? L": " + Utf8ToWideString(*message) : std::wstring(L"."));
+        }
     }
-    auto tracks = ParseTrackArray(response.body, "song");
+    if (!response.error.empty()) {
+        LogInfo(method + L" failed: " + response.error);
+        {
+            std::lock_guard lock(requestsMutex_);
+            lastError_ = response.error;
+        }
+        if (error) {
+            *error = response.error;
+        }
+        return std::nullopt;
+    }
+    return std::move(response.body);
+}
+
+std::wstring SubsonicClient::LastError() const {
+    std::lock_guard lock(requestsMutex_);
+    return lastError_;
+}
+
+bool SubsonicClient::Ping(std::wstring* error) const {
+    offlineUntil_ = 0; // an explicit connection test always goes to the network
+    return Call(L"ping", L"", error).has_value();
+}
+
+std::optional<ScanStatus> SubsonicClient::GetScanStatus() const {
+    const auto body = Call(L"getScanStatus", L"");
+    if (!body) {
+        return std::nullopt;
+    }
+    ScanStatus status;
+    status.lastScan = Utf8ToWideString(JsonGetString(*body, "lastScan").value_or(""));
+    status.count = JsonGetInt(*body, "count").value_or(0);
+    status.scanning = JsonGetBool(*body, "scanning").value_or(false);
+    return status;
+}
+
+std::optional<std::vector<TrackInfo>> SubsonicClient::GetStarredSongs() const {
+    const auto body = Call(L"getStarred2", L"");
+    if (!body) {
+        return std::nullopt;
+    }
+    auto tracks = ParseTrackArray(*body, "song");
     for (auto& track : tracks) {
         track.starred = true;
     }
-    LogInfo(L"getStarred2 parsed tracks: " + std::to_wstring(tracks.size()));
     return tracks;
 }
 
-std::vector<ArtistInfo> SubsonicClient::GetArtists() const {
-    const auto response = HttpGet(ApiUrl(L"getArtists", L""), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getArtists failed. HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
-    }
-    auto artists = ParseArtists(response.body);
-    LogInfo(L"getArtists parsed artists: " + std::to_wstring(artists.size()));
-    return artists;
+std::optional<std::vector<AlbumInfo>> SubsonicClient::GetAlbumList2(const std::wstring& type, int size, int offset) const {
+    const auto body = Call(L"getAlbumList2", L"type=" + UrlEncode(type) +
+        L"&size=" + std::to_wstring(std::clamp(size, 1, 500)) +
+        L"&offset=" + std::to_wstring(std::max(0, offset)));
+    return body ? std::optional(ParseAlbums(*body, "album")) : std::nullopt;
 }
 
-std::vector<AlbumInfo> SubsonicClient::GetArtistAlbums(const std::wstring& artistId) const {
-    const auto response = HttpGet(ApiUrl(L"getArtist", L"id=" + UrlEncode(artistId)), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getArtist failed. ArtistId=" + artistId +
-            L", HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
-    }
-    auto albums = ParseAlbums(response.body, "album");
-    LogInfo(L"getArtist parsed albums: " + std::to_wstring(albums.size()) +
-        L", ArtistId=" + artistId);
-    return albums;
+std::optional<std::vector<TrackInfo>> SubsonicClient::GetAlbumTracks(const std::wstring& albumId) const {
+    const auto body = Call(L"getAlbum", L"id=" + UrlEncode(albumId));
+    return body ? std::optional(ParseAlbumTracks(*body)) : std::nullopt;
 }
 
-std::vector<AlbumInfo> SubsonicClient::GetAlbumList2(const std::wstring& type, int size, int offset) const {
-    const int safeSize = std::clamp(size, 1, 500);
-    const std::wstring query = L"type=" + UrlEncode(type) +
-        L"&size=" + std::to_wstring(safeSize) +
-        L"&offset=" + std::to_wstring(std::max(0, offset));
-    const auto response = HttpGet(ApiUrl(L"getAlbumList2", query), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getAlbumList2 failed. Type=" + type +
-            L", HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
-    }
-    auto albums = ParseAlbums(response.body, "album");
-    LogInfo(L"getAlbumList2 parsed albums: " + std::to_wstring(albums.size()) +
-        L", Type=" + type);
-    return albums;
+std::optional<std::vector<PlaylistInfo>> SubsonicClient::GetPlaylists() const {
+    const auto body = Call(L"getPlaylists", L"");
+    return body ? std::optional(ParsePlaylists(*body)) : std::nullopt;
 }
 
-std::vector<TrackInfo> SubsonicClient::GetAlbumTracks(const std::wstring& albumId) const {
-    const auto response = HttpGet(ApiUrl(L"getAlbum", L"id=" + UrlEncode(albumId)), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getAlbum failed. AlbumId=" + albumId +
-            L", HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
-    }
-    auto tracks = ParseAlbumTracks(response.body);
-    LogInfo(L"getAlbum parsed tracks: " + std::to_wstring(tracks.size()) +
-        L", AlbumId=" + albumId);
-    return tracks;
+std::optional<std::vector<TrackInfo>> SubsonicClient::GetPlaylistTracks(const std::wstring& playlistId) const {
+    const auto body = Call(L"getPlaylist", L"id=" + UrlEncode(playlistId));
+    return body ? std::optional(ParseTrackArray(*body, "entry")) : std::nullopt;
 }
 
-std::optional<TrackInfo> SubsonicClient::GetSong(const std::wstring& id) const {
-    if (id.empty()) {
-        return std::nullopt;
-    }
-    const auto response = HttpGet(ApiUrl(L"getSong", L"id=" + UrlEncode(id)), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getSong failed. Id=" + id +
-            L", HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return std::nullopt;
-    }
-    auto tracks = ParseTrackArray(response.body, "song");
-    if (tracks.empty()) {
-        LogInfo(L"getSong parsed no track. Id=" + id);
-        return std::nullopt;
-    }
-    LogInfo(L"getSong parsed track. Id=" + id + L", Title=" + tracks.front().title);
-    return tracks.front();
-}
-
-std::vector<PlaylistInfo> SubsonicClient::GetPlaylists() const {
-    const auto response = HttpGet(ApiUrl(L"getPlaylists", L""), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getPlaylists failed. HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
-    }
-    auto playlists = ParsePlaylists(response.body);
-    LogInfo(L"getPlaylists parsed playlists: " + std::to_wstring(playlists.size()));
-    return playlists;
-}
-
-std::vector<TrackInfo> SubsonicClient::GetPlaylistTracks(const std::wstring& playlistId) const {
-    const auto response = HttpGet(ApiUrl(L"getPlaylist", L"id=" + UrlEncode(playlistId)), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"getPlaylist failed. PlaylistId=" + playlistId +
-            L", HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
-    }
-    auto tracks = ParseTrackArray(response.body, "entry");
-    for (auto& track : tracks) {
-        track.playlistId = playlistId;
-    }
-    LogInfo(L"getPlaylist parsed tracks: " + std::to_wstring(tracks.size()) +
-        L", PlaylistId=" + playlistId);
-    return tracks;
-}
-
-std::vector<TrackInfo> SubsonicClient::SearchSongs(const std::wstring& queryText, int count, int offset) const {
-    const int safeCount = std::clamp(count, 1, 500);
-    const int safeOffset = std::max(0, offset);
-    const std::wstring query =
-        L"query=" + UrlEncode(queryText) +
-        L"&artistCount=0&albumCount=0&songCount=" + std::to_wstring(safeCount) +
-        L"&songOffset=" + std::to_wstring(safeOffset);
-    const auto response = HttpGet(ApiUrl(L"search3", query), config_.ignoreTlsCertificateErrors);
-    if (response.status < 200 || response.status >= 300) {
-        LogInfo(L"search3 failed. HTTP status: " + std::to_wstring(response.status) +
-            (response.error.empty() ? L"" : L". " + response.error));
-        return {};
-    }
-    auto tracks = ParseTrackArray(response.body, "song");
-    LogInfo(L"search3 parsed tracks: " + std::to_wstring(tracks.size()) +
-        L", Offset=" + std::to_wstring(safeOffset));
-    return tracks;
+std::optional<std::vector<TrackInfo>> SubsonicClient::SearchSongs(const std::wstring& query, int count, int offset) const {
+    const auto body = Call(L"search3", L"query=" + UrlEncode(query) +
+        L"&artistCount=0&albumCount=0&songCount=" + std::to_wstring(std::clamp(count, 1, 500)) +
+        L"&songOffset=" + std::to_wstring(std::max(0, offset)));
+    return body ? std::optional(ParseTrackArray(*body, "song")) : std::nullopt;
 }
 
 bool SubsonicClient::Scrobble(const std::wstring& songId, bool submission) const {
     if (songId.empty()) {
-        LogInfo(L"scrobble skipped: empty song id.");
         return false;
     }
-
-    std::wstring query = L"id=" + UrlEncode(songId) +
-        L"&submission=" + std::wstring(submission ? L"true" : L"false");
+    std::wstring query = L"id=" + UrlEncode(songId) + L"&submission=" + (submission ? L"true" : L"false");
     if (submission) {
         const auto now = std::chrono::system_clock::now().time_since_epoch();
-        const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-        query += L"&time=" + std::to_wstring(millis);
+        query += L"&time=" + std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
     }
-
-    const auto response = HttpGet(ApiUrl(L"scrobble", query), config_.ignoreTlsCertificateErrors);
-    const bool ok = IsSubsonicOk(response);
-    LogInfo(L"scrobble completed. SongId=" + songId +
-        L", Submission=" + std::to_wstring(submission ? 1 : 0) +
-        L", OK=" + std::to_wstring(ok ? 1 : 0));
-    return ok;
+    return Call(L"scrobble", query).has_value();
 }
 
-bool SubsonicClient::DownloadCoverArtToFile(const std::wstring& coverArtId, const std::filesystem::path& destination) const {
+bool SubsonicClient::DownloadCoverArt(const std::wstring& coverArtId, const std::filesystem::path& destination) const {
     if (coverArtId.empty()) {
-        LogInfo(L"getCoverArt skipped: empty coverArt id.");
         return false;
     }
-    return HttpDownloadToFile(BuildCoverArtUrl(coverArtId), destination, config_.ignoreTlsCertificateErrors);
+    // Download next to the target and rename, so a concurrent reader never sees half a file.
+    std::filesystem::path temp = destination;
+    temp += L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
+    std::error_code ec;
+    std::filesystem::create_directories(destination.parent_path(), ec);
+    const Response response = Get(ApiUrl(L"getCoverArt", L"id=" + UrlEncode(coverArtId)), &temp);
+    // A Subsonic error arrives as a small JSON document with HTTP 200, not as an image.
+    const bool ok = response.error.empty() && std::filesystem::file_size(temp, ec) > 0 && !ec;
+    if (ok) {
+        std::filesystem::rename(temp, destination, ec);
+    }
+    if (!ok || ec) {
+        std::filesystem::remove(temp, ec);
+        return false;
+    }
+    return true;
 }
 
 std::wstring SubsonicClient::BuildStreamUrl(const std::wstring& id) const {
@@ -409,20 +324,14 @@ std::wstring SubsonicClient::BuildStreamUrl(const std::wstring& id) const {
         // send maxBitRate, which would force a transcoding decision.
         return ApiUrl(L"stream", L"id=" + UrlEncode(id) + L"&format=raw");
     }
-    const int maxBitRate = config_.maxBitRate > 0 ? config_.maxBitRate : 320;
-    return ApiUrl(L"stream",
-        L"id=" + UrlEncode(id) +
+    return ApiUrl(L"stream", L"id=" + UrlEncode(id) +
         L"&format=" + UrlEncode(format) +
-        L"&maxBitRate=" + std::to_wstring(maxBitRate) +
+        L"&maxBitRate=" + std::to_wstring(config_.maxBitRate > 0 ? config_.maxBitRate : 320) +
         L"&estimateContentLength=true");
 }
 
-std::wstring SubsonicClient::BuildCoverArtUrl(const std::wstring& coverArtId) const {
-    return ApiUrl(L"getCoverArt", L"id=" + UrlEncode(coverArtId));
-}
-
 std::wstring SubsonicClient::MetadataCacheKey() const {
-    std::wstring key = Md5Hex(config_.serverUrl + L"|" + config_.username);
+    const std::wstring key = Md5Hex(config_.serverUrl + L"|" + config_.username);
     return key.empty() ? L"default" : key;
 }
 
@@ -431,19 +340,9 @@ int SubsonicClient::LibraryPageSize() const {
 }
 
 std::wstring SubsonicClient::ApiUrl(const std::wstring& method, const std::wstring& extraQuery) const {
-    std::wstring result = config_.serverUrl + L"/rest/" + method + L".view?";
-    result += AuthQuery();
+    std::wstring result = config_.serverUrl + L"/rest/" + method + L".view?" + authQuery_;
     if (!extraQuery.empty()) {
         result += L"&" + extraQuery;
     }
     return result;
-}
-
-std::wstring SubsonicClient::AuthQuery() const {
-    const std::wstring salt = RandomSalt();
-    const std::wstring token = Md5Hex(config_.password + salt);
-    return L"u=" + UrlEncode(config_.username) +
-        L"&t=" + token +
-        L"&s=" + UrlEncode(salt) +
-        L"&v=1.16.1&c=aimp-subsonic&f=json";
 }

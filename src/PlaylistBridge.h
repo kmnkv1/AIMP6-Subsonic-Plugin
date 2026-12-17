@@ -2,21 +2,20 @@
 
 #include <string>
 
-#include "apiFileManager.h"
 #include "apiCore.h"
-#include "apiPlaylists.h"
+#include "apiFileManager.h"
 
 #include "SimpleJson.h"
 
+// Glue between Subsonic tracks and AIMP file info objects.
 namespace PlaylistBridge {
 
-std::wstring TrackDisplayText(const TrackInfo& track);
-bool FillMissingTags(IAIMPCore* core, IAIMPFileInfo* info, const TrackInfo& track);
-HRESULT SetFileInfo(IAIMPCore* core, IAIMPFileInfo* info, const std::wstring& uri, const TrackInfo& track);
+// Song id of a stream URL produced by this plugin (any version), or empty for anything else.
+// Called for every file AIMP touches, so it must stay cheap.
 std::wstring ExtractSubsonicSongId(const std::wstring& uri);
 std::wstring ExtractSubsonicSongId(IAIMPFileInfo* info);
+
 std::wstring GetFileInfoString(IAIMPFileInfo* info, int propId);
-std::wstring GetPlaylistItemString(IAIMPPlaylistItem* item, int propId);
-TrackInfo BuildTrackFromFileInfo(const std::wstring& songId, IAIMPFileInfo* info);
+HRESULT SetFileInfo(IAIMPCore* core, IAIMPFileInfo* info, const std::wstring& uri, const TrackInfo& track);
 
 } // namespace PlaylistBridge

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <iomanip>
-#include <random>
 #include <sstream>
 #include <vector>
 #include <windows.h>
@@ -99,26 +98,4 @@ std::wstring Md5Hex(const std::wstring& value) {
         out << std::setw(2) << static_cast<int>(byte);
     }
     return out.str();
-}
-
-std::wstring RandomSalt() {
-    std::random_device rd;
-    std::mt19937_64 gen(rd());
-    std::uniform_int_distribution<unsigned long long> dist;
-    std::wostringstream out;
-    out << std::hex << dist(gen) << dist(gen);
-    return out.str();
-}
-
-std::wstring SanitizeFilenamePart(const std::wstring& value) {
-    std::wstring result = value.empty() ? L"unknown" : value;
-    for (wchar_t& ch : result) {
-        if (ch < 32 || wcschr(L"<>:\"/\\|?*", ch)) {
-            ch = L'_';
-        }
-    }
-    if (result.size() > 80) {
-        result.resize(80);
-    }
-    return result;
 }

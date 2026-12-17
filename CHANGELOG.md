@@ -1,6 +1,42 @@
 # Changelog
 
-## Unreleased
+## 2.0.0
+
+For AIMP 6 only. AIMP 5 and older are not supported any more; the plugin refuses to load there. Built for x64 and x86; only the x64 build has been tried in a running AIMP. There is no arm64ec build.
+
+Fixed
+
+- The Music Library was empty in AIMP 6: every request for rows or tree nodes crashed inside the plugin while reading AIMP's filter values. The plugin is now built against the AIMP 6.00 SDK.
+- A grouping saved by 1.x in the Music Library hid the new tree; it is replaced by the built-in one.
+- Importing server playlists could empty a playlist of your own that had the same name as one on the server. Playlists that contain anything but this server's tracks are never touched.
+- A response cut off halfway could replace the library with a partial one. A failed or incomplete refresh now leaves the library as it was and says why.
+- A play was reported to the server when a track was stopped or skipped early. It is reported after half the track or four minutes.
+- Thumbnail and group views of the library showed no covers.
+
+Changed
+
+- The library is held in a local index: sections and search are instant, and AIMP stays responsive when the server is slow or unreachable. Start-up with the plugin is about as fast as without it.
+- The index keeps itself current (at start and every ten minutes, reloading only after a new server scan) without a message box. `Refresh library` remains for a reload by hand.
+- New sections: Recently added and Genres.
+- One `Subsonic` submenu with Refresh library, Import server playlists and Settings.
+- Cache, covers and log moved to the AIMP profile folder (`aimp_subsonic`), with fallbacks when it is not writable. The old cache is copied once.
+- The settings page looks like AIMP's own pages, fits at every interface scale, has a drop-down for the stream format and a connection test that does not block the dialog.
+- New settings: report played tracks to the server, keep the library up to date automatically.
+- Russian interface next to English and Chinese; connection errors are explained in words.
+- Imported server playlists are grouped by album.
+- The DLL carries its version; the version is written in one place.
+
+Removed
+
+- Support for AIMP 5.
+- `Copy Stream URLs` in the context menu: the URLs contain login tokens.
+- Custom groupings of the Subsonic source: it has one built-in tree.
+- The `Library page size` setting on the settings page; a saved value is still used.
+- The `subsonic.local.json` fallback, which kept the password in a plain-text file.
+- Re-import of all server playlists at every start, and the rewriting of tags in existing playlists; imported playlists are updated by the refresh instead.
+- The Chinese README and the screenshots of the old interface.
+
+## 1.1 - changes of the upstream forks after 1.0.0
 
 - Added `Subsonic -> Import Server Playlists`: server playlists are created as real AIMP playlists in the Playlist Manager, filled with direct stream URLs and full metadata. Re-running the command updates previously imported playlists (rename included) using a persistent server-to-AIMP playlist link stored next to the metadata cache; already-imported playlists are also refreshed silently on AIMP startup. Playlists you closed in AIMP are not recreated automatically; run the import command to bring them back. The import is one-way (server to AIMP).
 

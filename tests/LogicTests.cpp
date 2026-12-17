@@ -1,0 +1,336 @@
+// Checks for the parts of the plugin that do not need a running AIMP:
+// the library index, the scrobble rule, stream URL parsing and language detection.
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <atomic>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+#include <windows.h>
+
+#include "LibraryIndex.h"
+#include "PlaybackTracker.h"
+#include "PlaylistBridge.h"
+#include "SubsonicClient.h"
+#include "i18n.h"
+
+HMODULE g_moduleHandle = nullptr;
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << "\n";
+        ++g_failures;
+    }
+}
+
+TrackInfo Track(const wchar_t* id, const wchar_t* title, const wchar_t* albumId, int number, const wchar_t* genre) {
+    TrackInfo track;
+    track.id = id;
+    track.title = title;
+    track.albumId = albumId;
+    track.album = albumId == std::wstring(L"al1") ? L"First Album" : L"Second Album";
+    track.artist = track.albumArtist = albumId == std::wstring(L"al3") ? L"Zed" : L"Алиса";
+    track.trackNumber = number;
+    track.genre = genre;
+    track.durationSeconds = 200;
+    track.suffix = L"flac";
+    return track;
+}
+
+AlbumInfo Album(const wchar_t* id, const wchar_t* name, const wchar_t* artistId, const wchar_t* artist, int year, const wchar_t* created) {
+    AlbumInfo album;
+    album.id = id;
+    album.name = name;
+    album.artistId = artistId;
+    album.artist = artist;
+    album.year = year;
+    album.created = created;
+    return album;
+}
+
+std::shared_ptr<LibraryIndex> SampleIndex() {
+    auto index = std::make_shared<LibraryIndex>();
+    index->tracks = {
+        Track(L"t2", L"Beta \"quoted\" \\ song", L"al1", 2, L"Rock"),
+        Track(L"t1", L"Alpha", L"al1", 1, L"Rock"),
+        Track(L"t3", L"Гамма", L"al2", 1, L"Jazz"),
+        Track(L"t4", L"Delta", L"al3", 1, L""),
+    };
+    index->albums = {
+        Album(L"al2", L"Second Album", L"ar1", L"Алиса", 2001, L"2024-01-01T00:00:00Z"),
+        Album(L"al1", L"First Album", L"ar1", L"Алиса", 2010, L"2025-06-01T00:00:00Z"),
+        Album(L"al3", L"Second Album", L"ar2", L"Zed", 1999, L"2023-01-01T00:00:00Z"),
+    };
+    PlaylistInfo playlist;
+    playlist.id = L"pl1";
+    playlist.name = L"Mix";
+    playlist.songIds = { L"t4", L"missing", L"t1" };
+    index->playlists = { playlist };
+    index->starredIds = { L"t3", L"gone" };
+    index->lastScan = L"2026-01-01T00:00:00Z";
+    index->serverTrackCount = 4;
+    index->Finalize();
+    return index;
+}
+
+std::vector<std::wstring> Ids(const std::vector<const TrackInfo*>& tracks) {
+    std::vector<std::wstring> ids;
+    for (const TrackInfo* track : tracks) {
+        ids.push_back(track->id);
+    }
+    return ids;
+}
+
+void TestIndex(const LibraryIndex& index) {
+    using V = std::vector<std::wstring>;
+    Expect(index.ChildNodes(L"").size() == 7, "root has seven sections");
+    Expect(index.artists.size() == 2, "artists are derived from albums");
+
+    const auto artistNodes = index.ChildNodes(NodeToken::Artists);
+    Expect(artistNodes.size() == 2 && artistNodes[0].token == L"artist:ar2" && artistNodes[0].hasChildren,
+        "artists sorted by name, Latin before Cyrillic");
+
+    const auto albumNodes = index.ChildNodes(L"artist:ar1");
+    Expect(albumNodes.size() == 2 && albumNodes[0].token == L"album:al2" && albumNodes[1].token == L"album:al1",
+        "an artist's albums are ordered by year");
+    Expect(index.ChildNodes(L"album:al1").empty(), "albums are leaves");
+
+    const auto recent = index.ChildNodes(NodeToken::Recent);
+    Expect(recent.size() == 3 && recent[0].token == L"album:al1", "recent albums are newest first");
+
+    Expect(Ids(index.NodeTracks(L"album:al1")) == V({ L"t1", L"t2" }), "album tracks are in track order");
+    Expect(Ids(index.NodeTracks(L"artist:ar1")) == V({ L"t3", L"t1", L"t2" }), "artist tracks follow album order");
+    Expect(Ids(index.NodeTracks(L"playlist:pl1")) == V({ L"t4", L"t1" }), "playlist keeps server order and skips unknown ids");
+    Expect(Ids(index.NodeTracks(NodeToken::Starred)) == V({ L"t3" }), "favorites skip tracks that are gone");
+    Expect(index.FindTrack(L"t3") && index.FindTrack(L"t3")->starred, "starred flag is set from the favorites list");
+    Expect(Ids(index.NodeTracks(L"genre:Jazz")) == V({ L"t3" }), "genre node");
+    Expect(index.NodeTracks(NodeToken::Tracks).size() == 4, "all tracks");
+    Expect(index.NodeTracks(L"").empty() && index.NodeTracks(L"album:nope").empty(), "unknown nodes are empty");
+
+    const auto all = index.NodeTracks(NodeToken::Tracks);
+    Expect(Ids(index.Search(all, L"гамма")) == V({ L"t3" }), "search ignores case, also in Cyrillic");
+    Expect(Ids(index.Search(all, L"first ALPHA")) == V({ L"t1" }), "every word has to match, in any field");
+    Expect(index.Search(all, L"alpha jazz").empty(), "words that match different tracks find nothing");
+    Expect(index.Search(all, L"  ").size() == 4, "a blank query keeps everything");
+}
+
+void TestIndexJson() {
+    const auto index = SampleIndex();
+    const std::string json = index->ToJson();
+    const auto loaded = LibraryIndex::FromJson(json);
+    Expect(loaded->ToJson() == json, "the cache round-trips byte for byte");
+    Expect(loaded->lastScan == index->lastScan && loaded->serverTrackCount == 4, "scan stamp survives the cache");
+    const TrackInfo* quoted = loaded->FindTrack(L"t2");
+    Expect(quoted && quoted->title == L"Beta \"quoted\" \\ song", "quotes and backslashes survive the cache");
+    TestIndex(*loaded);
+
+    Expect(LibraryIndex::FromJson("")->tracks.empty(), "an empty cache file gives an empty index");
+    Expect(LibraryIndex::FromJson("{\"cachedTrack\":[{\"id\":")->tracks.empty(), "a truncated cache file does not crash");
+}
+
+void TestPlaybackTracker() {
+    std::vector<std::pair<std::wstring, bool>> sent;
+    PlaybackTracker tracker([&](const std::wstring& id, bool submission) { sent.emplace_back(id, submission); });
+
+    tracker.OnTrackStarted(L"a", 200.0, 0.0);
+    tracker.OnTrackStarted(L"a", 200.0, 0.0); // AIMP announces a track more than once
+    Expect(sent.size() == 1 && !sent[0].second, "now playing is sent once");
+    for (int second = 1; second <= 8; ++second) {
+        tracker.OnPosition(second, 200.0);
+    }
+    tracker.OnTrackEnded();
+    Expect(sent.size() == 1, "stopping after a few seconds submits nothing");
+
+    tracker.OnTrackStarted(L"b", 200.0, 0.0);
+    tracker.OnPosition(1.0, 200.0);
+    tracker.OnPosition(190.0, 200.0); // seek to the end
+    tracker.OnPosition(191.0, 200.0);
+    Expect(sent.size() == 2, "seeking forward does not count as listening");
+
+    tracker.OnTrackStarted(L"c", 200.0, 0.0);
+    for (int second = 1; second <= 150; ++second) {
+        tracker.OnPosition(second, 200.0);
+    }
+    Expect(sent.size() == 4 && sent[3] == std::make_pair(std::wstring(L"c"), true), "half of the track submits one play");
+
+    tracker.OnTrackStarted(L"", 0.0, 0.0);
+    Expect(!tracker.IsTracking() && sent.size() == 4, "a local file is not tracked");
+    Expect(PlaybackTracker::Threshold(2000.0) == 240.0 && PlaybackTracker::Threshold(100.0) == 50.0, "threshold is min(4 min, half)");
+}
+
+void TestSongId() {
+    using PlaylistBridge::ExtractSubsonicSongId;
+    Expect(ExtractSubsonicSongId(L"http://music.example.com:4533/rest/stream.view?u=x&t=1&s=2&v=1.16.1&c=a&id=abc123&format=raw") == L"abc123", "id in the middle");
+    Expect(ExtractSubsonicSongId(L"https://h/music/rest/stream?id=xyz") == L"xyz", "id first and last");
+    Expect(ExtractSubsonicSongId(L"http://h/rest/stream.view?uid=1&id=q%2D1") == L"q-1", "uid is not id; value is URL-decoded");
+    Expect(ExtractSubsonicSongId(L"http://h/rest/getCoverArt.view?id=abc").empty(), "other endpoints are not tracks");
+    Expect(ExtractSubsonicSongId(L"C:\\Music\\rest\\stream?id=1.flac").empty(), "local files are not tracks");
+    Expect(ExtractSubsonicSongId(L"").empty(), "empty");
+}
+
+void TestLanguage() {
+    using L10n::Detect;
+    using L10n::Lang;
+    Expect(Detect(L"russian.lng") == Lang::Ru && Detect(L"Ukrainian.lng") == Lang::Ru, "Russian for Russian-speaking locales");
+    Expect(Detect(L"chinese_simplified.lng") == Lang::Zh, "Chinese");
+    Expect(Detect(L"english.lng") == Lang::En && Detect(L"german.lng") == Lang::En, "English otherwise");
+    L10n::SetLanguage(Lang::Ru);
+    Expect(std::wstring(L10n::Tr(L"en", L"ru", L"zh")) == L"ru", "Tr picks the active language");
+}
+
+// A one-trick HTTP server on a free local port: every request gets what `answer`
+// returns for its path, and an empty answer drops the connection without a reply.
+class StubServer {
+public:
+    explicit StubServer(std::function<std::string(const std::string& path)> answer) : answer_(std::move(answer)) {
+        WSADATA data;
+        WSAStartup(MAKEWORD(2, 2), &data);
+        listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        int length = sizeof(address);
+        getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length);
+        port_ = ntohs(address.sin_port);
+        listen(listener_, 8);
+        thread_ = std::thread([this] {
+            for (;;) {
+                const SOCKET client = accept(listener_, nullptr, nullptr);
+                if (client == INVALID_SOCKET) {
+                    return;
+                }
+                char buffer[4096];
+                const int received = recv(client, buffer, sizeof(buffer) - 1, 0);
+                const std::string request(buffer, received > 0 ? received : 0);
+                const size_t start = request.find(' ');
+                const std::string path = start == std::string::npos ? "" : request.substr(start + 1, request.find(' ', start + 1) - start - 1);
+                ++requests_;
+                const std::string reply = answer_(path);
+                send(client, reply.data(), static_cast<int>(reply.size()), 0);
+                closesocket(client);
+            }
+        });
+    }
+    ~StubServer() {
+        closesocket(listener_);
+        thread_.join();
+    }
+    SubsonicConfig Config() const {
+        SubsonicConfig config;
+        config.serverUrl = L"http://127.0.0.1:" + std::to_wstring(port_);
+        config.username = L"listener";
+        config.password = L"not-a-real-password";
+        return config;
+    }
+    int Requests() const { return requests_; }
+
+private:
+    std::function<std::string(const std::string&)> answer_;
+    SOCKET listener_{INVALID_SOCKET};
+    unsigned short port_{0};
+    std::atomic<int> requests_{0};
+    std::thread thread_;
+};
+
+std::string Http(const std::string& status, const std::string& body) {
+    return "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+}
+
+std::string Ok(const std::string& payload) {
+    return Http("200 OK", "{\"subsonic-response\":{\"status\":\"ok\",\"version\":\"1.16.1\"" + payload + "}}");
+}
+
+// A server in trouble must never cost the user the library already loaded:
+// the refresh reports a readable reason and produces no index at all.
+void TestRefreshFailures() {
+    L10n::SetLanguage(L10n::Lang::En);
+    const auto previous = SampleIndex();
+    const std::string before = previous->ToJson();
+
+    const auto refresh = [&](const SubsonicConfig& config, std::wstring* error) {
+        SubsonicClient client(config);
+        return FetchLibraryIndex(client, previous.get(), false, error);
+    };
+    const auto expectFailure = [&](const char* name, std::function<std::string(const std::string&)> answer, const wchar_t* reason) {
+        StubServer server(std::move(answer));
+        std::wstring error;
+        const auto index = refresh(server.Config(), &error);
+        const bool ok = !index && error.find(reason) != std::wstring::npos && previous->ToJson() == before;
+        if (!ok) {
+            std::wcerr << L"  got error text: " << error << L"\n";
+        }
+        Expect(ok, name);
+    };
+
+    expectFailure("HTTP 500 fails the refresh", [](const std::string&) { return Http("500 Internal Server Error", "oops"); }, L"HTTP error 500");
+    expectFailure("a web page instead of JSON fails the refresh", [](const std::string&) { return Http("200 OK", "<html>router login</html>"); }, L"not from a Subsonic server");
+    expectFailure("a wrong password fails the refresh", [](const std::string&) {
+        return Http("200 OK", "{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40,\"message\":\"Wrong username or password\"}}}");
+    }, L"Wrong username or password");
+    expectFailure("a dropped connection fails the refresh", [](const std::string&) { return std::string(); }, L"");
+    expectFailure("a response cut short fails the refresh", [](const std::string& path) {
+        // Announces more bytes than it sends, like a connection lost mid-download.
+        const std::string body = "{\"subsonic-response\":{\"status\":\"ok\",\"albumList2\":{\"album\":[{\"id\":\"a\"";
+        return path.find("getScanStatus") != std::string::npos ? Http("404 Not Found", "")
+            : "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size() + 500) + "\r\nConnection: close\r\n\r\n" + body;
+    }, L"");
+    expectFailure("a failure halfway through fails the whole refresh", [](const std::string& path) {
+        return path.find("getPlaylists") != std::string::npos ? Http("500 Internal Server Error", "") : Ok("");
+    }, L"HTTP error 500");
+
+    // Nothing listens on the port once the stub is gone.
+    SubsonicConfig closed;
+    {
+        StubServer server([](const std::string&) { return std::string(); });
+        closed = server.Config();
+    }
+    std::wstring error;
+    Expect(!refresh(closed, &error) && error.find(L"cannot be reached") != std::wstring::npos, "a closed port fails the refresh with a readable reason");
+
+    // And a healthy server still works through the same code.
+    StubServer healthy([](const std::string& path) {
+        if (path.find("getScanStatus") != std::string::npos) {
+            return Ok(",\"scanStatus\":{\"scanning\":false,\"count\":1,\"lastScan\":\"2026-02-02T00:00:00Z\"}");
+        }
+        if (path.find("getAlbumList2") != std::string::npos) {
+            return Ok(",\"albumList2\":{\"album\":[{\"id\":\"al9\",\"name\":\"Nine\",\"artist\":\"Niner\",\"artistId\":\"ar9\",\"songCount\":1}]}");
+        }
+        if (path.find("search3") != std::string::npos) {
+            return Ok(",\"searchResult3\":{\"song\":[{\"id\":\"t9\",\"title\":\"Ninth\",\"album\":\"Nine\",\"albumId\":\"al9\",\"artist\":\"Niner\",\"duration\":9}]}");
+        }
+        return Ok("");
+    });
+    const auto index = refresh(healthy.Config(), &error);
+    Expect(index && index->tracks.size() == 1 && index->albums.size() == 1 && index->lastScan == L"2026-02-02T00:00:00Z",
+        "a healthy server yields the new index");
+    const int requestsForFull = healthy.Requests();
+    SubsonicClient client(healthy.Config());
+    const auto again = FetchLibraryIndex(client, index.get(), false, &error);
+    Expect(again && again->tracks.size() == 1 && healthy.Requests() - requestsForFull == 3,
+        "an unchanged library is refreshed with three requests (scan status, playlists, favorites)");
+}
+
+} // namespace
+
+int main() {
+    TestIndex(*SampleIndex());
+    TestIndexJson();
+    TestPlaybackTracker();
+    TestSongId();
+    TestLanguage();
+    TestRefreshFailures();
+    if (g_failures == 0) {
+        std::cout << "logic tests passed\n";
+    }
+    return g_failures == 0 ? 0 : 1;
+}

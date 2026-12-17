@@ -1,171 +1,100 @@
-# AIMP Subsonic Plugin
+# AIMP Subsonic Plugin for AIMP 6
 
-[English](README.md) | [Русский](README.ru.md) | [简体中文](README.zh.md)
+[English](README.md) | [Русский](README.ru.md)
 
-Native AIMP Desktop 5.40+ plugin for Subsonic-compatible music servers. It is tested primarily with Navidrome and focuses on making a remote Subsonic library feel like a normal AIMP Music Library source.
+**This fork is for AIMP 6 only.** AIMP 5 and older are not supported: the plugin is built against the AIMP 6.00 SDK and refuses to load in an older player. For AIMP 5 use the upstream projects below.
 
-Current version: `1.0.0`.
+The plugin adds a Navidrome or other Subsonic-compatible server to AIMP's Music Library: browse, search and play the server's music like a local collection.
 
-This `main` branch is the stable online playback line. Direct Subsonic stream URLs are the default playback path. Offline audio cache work is intentionally kept outside this branch until it is stable enough for regular users.
+Version 2.0.0. Built for 64-bit (x64) and 32-bit (x86) AIMP 6; only the x64 build has been tried in a running AIMP (6.00, with Navidrome 0.65).
 
-## Features
+## Credits
 
-- Separate `Subsonic` storage in AIMP Music Library.
-- Browsing for Playlists, Artists, Albums, Favorites, and Tracks.
-- Central table playback through normal AIMP behavior: double-click, drag/drop, or adding rows to an AIMP playlist.
-- Direct `/rest/stream.view` playback URLs with configurable format and max bitrate.
-- Persistent metadata index for tracks, artists, albums, playlists, starred tracks, and ordered album/playlist snapshots.
-- Background `Build / Refresh Metadata Index` command.
-- Quick search in the central Music Library table.
-- Server playlists are browsable in the Music Library; their tracks can be played or added through normal AIMP actions.
-- `Import Server Playlists` command: server playlists become real AIMP playlists in the Playlist Manager (one-way sync, refreshed on startup).
-- Subsonic now-playing and played scrobble events.
-- Cover art provider using `getCoverArt`, with a local image cache.
-- Settings page in AIMP Options: connection, playback, library, TLS, diagnostics.
-- Token auth: `t=md5(password + salt)`, `s=<salt>`, `v=1.16.1`, `c=aimp-subsonic`, `f=json`.
-- DPAPI-protected password storage for AIMP settings.
-- Optional local `subsonic.local.json` fallback for development.
-- Diagnostic log with redacted auth query values.
+This is a fork, reworked for AIMP 6, of:
 
-## Screenshots
+- [the-real-ycamblu/AIMP-Subsonic-Plugin](https://github.com/the-real-ycamblu/AIMP-Subsonic-Plugin)
+- [my-world-only-me/AIMP-Subsonic-Plugin](https://github.com/my-world-only-me/AIMP-Subsonic-Plugin)
 
-### Music Library
+Thanks to their authors and to everyone whose work those projects build on.
 
-![Subsonic Music Library browsing](docs/screenshots/central_menu.png)
+## What it does
 
-### Library Structure
+- A `Subsonic` source in the Music Library with Artists, Albums, Recently added, Genres, Playlists, Favorites and All tracks.
+- The whole library is kept in a local index, so opening a section and searching are instant and do not wait for the server.
+- The index keeps itself current: it is checked at start and every ten minutes, and reloaded only when the server reports a new scan. `Subsonic → Refresh library` reloads it by hand.
+- If the server is slow or unreachable, AIMP stays responsive and the library you already have stays on screen.
+- Playback through direct stream URLs: original files or transcoded MP3 / Opus with a bitrate limit. Seeking, tags and covers work as for local files.
+- Covers in the player and in the library's thumbnail and group views, cached on disk.
+- `Subsonic → Import server playlists` creates AIMP playlists from the server's playlists and updates the ones it created earlier. One way only: nothing is written to the server, and playlists you made yourself are never touched.
+- Optional reporting of played tracks to the server (now playing, and a play after half the track or four minutes).
+- A settings page in AIMP's options with a non-blocking connection test.
+- English, Russian and Chinese interface, following AIMP's language.
+- The password is stored encrypted for your Windows account (DPAPI). Login details never appear in the log.
 
-![Subsonic library tree structure](docs/screenshots/structure.png)
-
-### Subsonic Commands
-
-![Subsonic context menu commands](docs/screenshots/context_menu_refresh_index.png)
-
-### Settings
-
-![Subsonic plugin settings](docs/screenshots/settings.png)
-
-## Not Included In 1.0.0
-
-- Offline audio playback/cache.
-- `subsonic://` virtual cache playback.
-- Writing playlist changes back to the server (create/update/delete); the Playlist Manager import is one-way, server to AIMP.
-- Podcasts, video, jukebox, chat, bookmarks, and OpenSubsonic-only extensions.
-
-## Build
-
-The project uses CMake, C++17, Visual Studio 2022/2026 Build Tools, and the official AIMP SDK v5.40. CMake searches for the SDK in:
-
-- `-DAIMP_SDK_DIR=...`
-- `%AIMP_SDK_DIR%`
-- `third_party/aimp_sdk`
-- `build/_deps/aimp_sdk_v540`
-- `%TEMP%/aimp_sdk_v540`
-
-If the SDK is not found and `AIMP_SDK_AUTO_DOWNLOAD=ON`, CMake downloads it into `build/_deps`.
-
-Configure and build:
-
-```powershell
-cmake -S . -B build -G "Visual Studio 18 2026" -T host=x64 -A x64
-cmake --build build --config Release --target aimp_subsonic
-```
-
-Dry tests:
-
-```powershell
-cmake --build build --config Release --target aimp_subsonic_node_tests aimp_subsonic_security_tests aimp_subsonic_json_tests
-build\Release\aimp_subsonic_node_tests.exe
-build\Release\aimp_subsonic_security_tests.exe
-build\Release\aimp_subsonic_json_tests.exe
-```
-
-For 32-bit AIMP, configure with `-A Win32`.
+The commands live in one `Subsonic` submenu, both in AIMP's main menu under Utilities and in the Music Library menu.
 
 ## Install
 
-Copy the release DLL to:
+1. Close AIMP.
+2. Take the build that matches your AIMP (x64 or x86) and copy `aimp_subsonic.dll` to `AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll`.
+3. Start AIMP, open Options → Plugins → Subsonic, enter the server address, username and password, and press `Test connection`.
+4. Open the Music Library and choose `Subsonic`. The library loads by itself.
 
-```text
-AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll
+### Upgrading from 1.x
+
+Replace the DLL. Settings and the saved password are kept. The old cache next to the DLL is copied once to the new data folder, and a grouping saved by 1.x in the Music Library is replaced by the built-in tree.
+
+## Settings
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Server address, username, password | empty | For example `https://music.example.com` or `http://192.168.0.10:4533`. |
+| Stream format | MP3 | `Original files` sends the files as they are (needed when the server has no ffmpeg; AIMP plays FLAC, Ogg and Opus itself). A format typed into an earlier version stays available. |
+| Max bitrate, kbps | 320 | Used for transcoded formats only. |
+| Report played tracks to the server | on | |
+| Keep the library up to date automatically | on | |
+| Allow self-signed HTTPS certificates | off | Only for your own server on a network you trust. It applies to the plugin's requests; AIMP itself opens the stream URLs. |
+| Write a debug log | off | |
+
+## Where data is kept
+
+Index, covers, the playlist links and the log (`aimp_subsonic.log`) are in `aimp_subsonic` inside the AIMP profile folder: `%APPDATA%\AIMP\aimp_subsonic` for an installed AIMP, `AIMP\Profile\aimp_subsonic` for a portable one. If that folder cannot be written, `%LOCALAPPDATA%\aimp_subsonic` is used, then the plugin's own folder.
+
+Settings are in AIMP's configuration, section `[AIMPSubsonic]`.
+
+## Not included
+
+- Offline copies of the music.
+- Changing anything on the server: playlists, favorites, ratings.
+- Podcasts, internet radio, video, jukebox, bookmarks.
+
+## Known limits
+
+- In ordinary playlists AIMP groups stream URLs under "Radio", because its default grouping is by folder. Playlists created by the import command are grouped by album; for others choose a grouping by album in the playlist's menu.
+- The Tab key moves through the settings page once a field on it has the focus; AIMP's own dialog does not tab into plugin pages, so click a field first.
+- The settings page follows AIMP's interface scale, but not its separate text size option.
+- The x86 build passes the same tests as x64 but has not been tried in a running AIMP. There is no arm64ec build.
+
+## Build
+
+CMake, C++17, Visual Studio 2022 or newer. The official AIMP SDK 6.00 is found in `-DAIMP_SDK_DIR=...`, `%AIMP_SDK_DIR%` or `third_party/aimp_sdk`; otherwise CMake downloads it from aimp.ru and checks its SHA-256.
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release --target aimp_subsonic
 ```
 
-Then restart AIMP.
+For 32-bit AIMP configure with `-A Win32`.
 
-If AIMP keeps stale plugin metadata after replacing the DLL, close AIMP and remove the `aimp_subsonic.dll` entries from the `[Plugins]` and `[Plugins.CachedInfo]` sections in `%APPDATA%\AIMP\AIMP.ini`. AIMP will rescan the DLL on the next launch.
+Tests (no AIMP and no server needed):
 
-## Configuration
-
-Open AIMP Options and select `Plugins -> Subsonic`.
-
-Required fields:
-
-- Server URL, for example `https://music.example.com` or `http://192.168.0.10:4533`
-- Username
-- Password
-
-Useful defaults:
-
-- Stream format: `mp3`
-- Max bitrate: `320`
-- Library page size: `500` (per-request page size for server calls; listings paginate until the full library is loaded)
-- Debug logging: off
-- Allow self-signed HTTPS certificates: off
-
-## Navidrome Notes
-
-- The plugin understands Navidrome's OpenSubsonic responses, including letter-grouped artist indexes and nested entry fields such as `genres`, `artists`, `replayGain`, and `releaseDate`.
-- Stream format `mp3` asks the server to transcode, which requires ffmpeg on the Navidrome host. If your Navidrome runs without ffmpeg (or you want the original files bit-perfect), set the stream format to `raw`; the plugin then requests `format=raw` and skips `maxBitRate`. AIMP plays FLAC/OGG/Opus natively.
-- Token authentication (`t`/`s`) is used, so the plain password is never sent in requests; Navidrome supports this out of the box.
-
-Use the self-signed certificate option only for a trusted private server. It disables TLS certificate validation for the plugin's own WinHTTP requests. Direct playback URLs are handed to AIMP, so AIMP's own network stack may still apply its own TLS behavior.
-
-## Development Config Fallback
-
-If AIMP settings are empty, the plugin can read `subsonic.local.json` next to the DLL:
-
-```json
-{
-  "serverUrl": "https://music.example.com",
-  "username": "user",
-  "password": "password",
-  "streamFormat": "mp3",
-  "maxBitRate": 320,
-  "libraryPageSize": 500,
-  "ignoreTlsCertificateErrors": false,
-  "debugLogging": false
-}
+```powershell
+cmake --build build --config Release --target aimp_subsonic_load_tests aimp_subsonic_logic_tests aimp_subsonic_security_tests aimp_subsonic_json_tests aimp_subsonic_options_tests
+build\Release\aimp_subsonic_load_tests.exe (Resolve-Path build\Release\aimp_subsonic.dll)
+build\Release\aimp_subsonic_logic_tests.exe
+build\Release\aimp_subsonic_security_tests.exe
+build\Release\aimp_subsonic_json_tests.exe
+build\Release\aimp_subsonic_options_tests.exe
 ```
 
-The file is intentionally gitignored.
-
-## Recommended First Run
-
-1. Configure the server in AIMP Options.
-2. Open AIMP Music Library and switch to `Subsonic`.
-3. Run `Subsonic -> Build / Refresh Metadata Index`.
-4. Browse Playlists, Artists, Albums, Favorites, or Tracks.
-5. Use AIMP's normal double-click or drag/drop behavior to play or add tracks.
-
-## Logs
-
-When debug logging is enabled, the log is written next to the DLL:
-
-```text
-aimp_subsonic.log
-```
-
-Auth query values such as `u`, `p`, `t`, `s`, `password`, `token`, `salt`, and `Authorization` are redacted before writing to the log.
-
-## Status
-
-This is the first public release. Please treat it as a practical community release rather than a final full Subsonic client: library browsing, playback, metadata, cover art, settings, server playlist viewing, and scrobble are implemented, while offline audio cache, playlist editing/sync, and deeper OpenSubsonic features are planned for later development.
-
-## TODO / Roadmap
-
-- Stabilize offline audio cache and offline AIMP playlist support in a separate development branch.
-- Add safe explicit server playlist editing and local-to-server playlist synchronization UX.
-- Add optional OpenSubsonic features such as lyrics, bookmarks, and play queue support.
-- Improve user-facing notifications and error reporting for network/auth/server failures.
-- Add more dry integration tests with mocked Subsonic/Navidrome responses.
-- Prepare packaged release archives for easier installation.
+The version is written once, in `src/Version.h`; `.github/check-version.ps1` checks that `CHANGELOG.md` and a release tag agree with it.

@@ -434,6 +434,8 @@ TrackInfo ParseTrackObject(const std::string& object) {
     track.genre = Utf8ToWideString(GetStringField(object, "genre").value_or(""));
     track.playlistId = Utf8ToWideString(GetStringField(object, "playlistId").value_or(""));
     track.suffix = Utf8ToWideString(GetStringField(object, "suffix").value_or("mp3"));
+    track.created = Utf8ToWideString(GetStringField(object, "created").value_or(""));
+    track.bitRate = GetIntField(object, "bitRate").value_or(0);
     track.durationSeconds = GetIntField(object, "duration").value_or(0);
     track.year = GetIntField(object, "year").value_or(0);
     track.trackNumber = GetIntField(object, "track").value_or(0);
@@ -514,10 +516,6 @@ std::vector<TrackInfo> ParseTrackArray(const std::string& json, const std::strin
     return tracks;
 }
 
-std::vector<TrackInfo> ParseRandomSongs(const std::string& json) {
-    return ParseTrackArray(json, "song");
-}
-
 std::vector<TrackInfo> ParseAlbumTracks(const std::string& json) {
     auto tracks = ParseTrackArray(json, "song");
     const auto pos = FindKeyValue(json, "album");
@@ -591,6 +589,7 @@ std::vector<AlbumInfo> ParseAlbums(const std::string& json, const std::string& k
         album.artistId = Utf8ToWideString(GetStringField(object, "artistId").value_or(""));
         album.coverArt = Utf8ToWideString(GetStringField(object, "coverArt").value_or(""));
         album.genre = Utf8ToWideString(GetStringField(object, "genre").value_or(""));
+        album.created = Utf8ToWideString(GetStringField(object, "created").value_or(""));
         for (const auto& id : GetStringArrayField(object, "songIds")) {
             album.songIds.push_back(Utf8ToWideString(id));
         }

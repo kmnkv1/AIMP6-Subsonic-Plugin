@@ -16,6 +16,8 @@ struct TrackInfo {
     std::wstring genre;
     std::wstring playlistId;
     std::wstring suffix;
+    std::wstring created; // ISO-8601 timestamp as sent by the server
+    int bitRate{0};
     int durationSeconds{0};
     int year{0};
     int trackNumber{0};
@@ -50,6 +52,7 @@ struct AlbumInfo {
     std::wstring artistId;
     std::wstring coverArt;
     std::wstring genre;
+    std::wstring created;
     std::vector<std::wstring> songIds;
     int songCount{0};
     int durationSeconds{0};
@@ -61,7 +64,6 @@ std::optional<int> JsonGetInt(const std::string& objectText, const std::string& 
 std::optional<long long> JsonGetInt64(const std::string& objectText, const std::string& key);
 std::optional<bool> JsonGetBool(const std::string& objectText, const std::string& key);
 std::vector<std::string> JsonGetStringArray(const std::string& objectText, const std::string& key);
-std::vector<TrackInfo> ParseRandomSongs(const std::string& json);
 std::vector<TrackInfo> ParseTrackArray(const std::string& json, const std::string& key);
 std::vector<TrackInfo> ParseAlbumTracks(const std::string& json);
 std::vector<PlaylistInfo> ParsePlaylists(const std::string& json);

@@ -1,8 +1,6 @@
 #include "Config.h"
 
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <vector>
 #include <windows.h>
 #include <wincrypt.h>
@@ -10,7 +8,6 @@
 #include "AimpString.h"
 #include "ComBase.h"
 #include "Diagnostics.h"
-#include "SimpleJson.h"
 #include "Url.h"
 
 extern HMODULE g_moduleHandle;
@@ -26,25 +23,9 @@ const wchar_t* kKeyMaxBitRate = L"AIMPSubsonic\\MaxBitRate";
 const wchar_t* kKeyLibraryPageSize = L"AIMPSubsonic\\LibraryPageSize";
 const wchar_t* kKeyDebugLogging = L"AIMPSubsonic\\DebugLogging";
 const wchar_t* kKeyIgnoreTlsCertificateErrors = L"AIMPSubsonic\\IgnoreTlsCertificateErrors";
+const wchar_t* kKeyScrobble = L"AIMPSubsonic\\Scrobble";
+const wchar_t* kKeyAutoRefresh = L"AIMPSubsonic\\AutoRefresh";
 const wchar_t* kProtectedSecretPrefix = L"dpapi:v1:";
-
-std::optional<std::string> ReadTextFile(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        return std::nullopt;
-    }
-    std::ostringstream buffer;
-    buffer << file.rdbuf();
-    return buffer.str();
-}
-
-std::filesystem::path ConfigPath() {
-    const auto pluginPath = std::filesystem::path(PluginDirectory()) / L"subsonic.local.json";
-    if (std::filesystem::exists(pluginPath)) {
-        return pluginPath;
-    }
-    return std::filesystem::current_path() / L"subsonic.local.json";
-}
 
 std::wstring BytesToHex(const BYTE* data, DWORD size) {
     static constexpr wchar_t kHex[] = L"0123456789abcdef";
@@ -224,38 +205,67 @@ std::wstring PluginDirectory() {
     return std::filesystem::path(path).parent_path().wstring();
 }
 
-SubsonicConfig DefaultSubsonicConfig() {
-    SubsonicConfig config;
-    config.streamFormat = L"mp3";
-    config.maxBitRate = 320;
-    config.libraryPageSize = 500;
-    config.debugLogging = false;
-    config.ignoreTlsCertificateErrors = false;
-    return config;
+namespace {
+
+std::filesystem::path g_dataDirectory;
+
+bool IsWritableDirectory(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto probe = dir / L".write-test";
+    HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    CloseHandle(file);
+    return true;
 }
 
-std::optional<SubsonicConfig> LoadLocalConfig() {
-    const auto text = ReadTextFile(ConfigPath());
-    if (!text) {
-        return std::nullopt;
+} // namespace
+
+void InitDataDirectory(IAIMPCore* core) {
+    const std::filesystem::path legacy = PluginDirectory();
+    std::vector<std::filesystem::path> candidates;
+    IAIMPString* profile = nullptr;
+    if (core && SUCCEEDED(core->GetPath(AIMP_CORE_PATH_PROFILE, &profile)) && profile) {
+        const std::wstring path = FromAimpString(profile);
+        profile->Release();
+        if (!path.empty()) {
+            candidates.push_back(std::filesystem::path(path) / L"aimp_subsonic");
+        }
+    }
+    wchar_t localAppData[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
+        candidates.push_back(std::filesystem::path(localAppData) / L"aimp_subsonic");
+    }
+    candidates.push_back(legacy);
+
+    for (const auto& candidate : candidates) {
+        if (IsWritableDirectory(candidate)) {
+            g_dataDirectory = candidate;
+            break;
+        }
+    }
+    if (g_dataDirectory.empty()) {
+        g_dataDirectory = legacy;
     }
 
-    SubsonicConfig config = DefaultSubsonicConfig();
-    config.serverUrl = Utf8ToWideString(JsonGetString(*text, "serverUrl").value_or(""));
-    config.username = Utf8ToWideString(JsonGetString(*text, "username").value_or(""));
-    config.password = Utf8ToWideString(JsonGetString(*text, "password").value_or(""));
-    config.streamFormat = Utf8ToWideString(JsonGetString(*text, "streamFormat").value_or("mp3"));
-    config.maxBitRate = JsonGetInt(*text, "maxBitRate").value_or(config.maxBitRate);
-    config.libraryPageSize = JsonGetInt(*text, "libraryPageSize").value_or(config.libraryPageSize);
-    config.debugLogging = JsonGetBool(*text, "debugLogging").value_or(config.debugLogging);
-    config.ignoreTlsCertificateErrors = JsonGetBool(*text, "ignoreTlsCertificateErrors").value_or(config.ignoreTlsCertificateErrors);
-
-    NormalizeConfig(config);
-
-    if (!HasConnectionSettings(config)) {
-        return std::nullopt;
+    // One-time migration of the 1.0.0 layout (cache next to the DLL).
+    std::error_code ec;
+    const auto oldCache = legacy / L"cache";
+    const auto newCache = g_dataDirectory / L"cache";
+    if (g_dataDirectory != legacy && std::filesystem::exists(oldCache, ec) && !std::filesystem::exists(newCache, ec)) {
+        std::filesystem::copy(oldCache, newCache, std::filesystem::copy_options::recursive, ec);
     }
-    return config;
+}
+
+std::filesystem::path DataDirectory() {
+    return g_dataDirectory.empty() ? std::filesystem::path(PluginDirectory()) : g_dataDirectory;
+}
+
+SubsonicConfig DefaultSubsonicConfig() {
+    return {};
 }
 
 std::optional<SubsonicConfig> LoadPluginConfig(IAIMPCore* core) {
@@ -272,6 +282,8 @@ std::optional<SubsonicConfig> LoadPluginConfig(IAIMPCore* core) {
         config.libraryPageSize = ConfigGetInt(core, serviceConfig, kKeyLibraryPageSize, config.libraryPageSize);
         config.debugLogging = ConfigGetBool(core, serviceConfig, kKeyDebugLogging, config.debugLogging);
         config.ignoreTlsCertificateErrors = ConfigGetBool(core, serviceConfig, kKeyIgnoreTlsCertificateErrors, config.ignoreTlsCertificateErrors);
+        config.scrobble = ConfigGetBool(core, serviceConfig, kKeyScrobble, config.scrobble);
+        config.autoRefresh = ConfigGetBool(core, serviceConfig, kKeyAutoRefresh, config.autoRefresh);
         serviceConfig->Release();
         NormalizeConfig(config);
         if (HasConnectionSettings(config)) {
@@ -280,11 +292,7 @@ std::optional<SubsonicConfig> LoadPluginConfig(IAIMPCore* core) {
         }
     }
 
-    auto localConfig = LoadLocalConfig();
-    if (localConfig) {
-        LogInfo(L"Config loaded from subsonic.local.json fallback. Server: " + localConfig->serverUrl);
-    }
-    return localConfig;
+    return std::nullopt;
 }
 
 bool SavePluginConfig(IAIMPCore* core, const SubsonicConfig& input) {
@@ -316,6 +324,8 @@ bool SavePluginConfig(IAIMPCore* core, const SubsonicConfig& input) {
     ConfigSetInt(core, serviceConfig, kKeyLibraryPageSize, config.libraryPageSize);
     ConfigSetInt(core, serviceConfig, kKeyDebugLogging, config.debugLogging ? 1 : 0);
     ConfigSetInt(core, serviceConfig, kKeyIgnoreTlsCertificateErrors, config.ignoreTlsCertificateErrors ? 1 : 0);
+    ConfigSetInt(core, serviceConfig, kKeyScrobble, config.scrobble ? 1 : 0);
+    ConfigSetInt(core, serviceConfig, kKeyAutoRefresh, config.autoRefresh ? 1 : 0);
     serviceConfig->FlushCache();
     serviceConfig->Release();
     LogInfo(L"Config saved to AIMP settings. Server: " + config.serverUrl +
