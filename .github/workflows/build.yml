@@ -25,14 +25,14 @@ jobs:
           - arch: x86
             platform: Win32
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check that header, changelog and tag name the same version
         shell: pwsh
         run: ./.github/check-version.ps1 -Tag $(if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' })
 
       - name: Cache AIMP SDK
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/_deps/aimp_sdk_v600.zip
           key: aimp-sdk-v600-${{ hashFiles('CMakeLists.txt') }}
@@ -62,12 +62,55 @@ jobs:
           Copy-Item build\Release\aimp_subsonic.dll, README.md, README.ru.md, CHANGELOG.md stage\aimp_subsonic\
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # Unpacks as aimp_subsonic\aimp_subsonic.dll, ready for AIMP's Plugins folder.
           name: aimp_subsonic-${{ matrix.arch }}
           path: stage/
           if-no-files-found: error
+
+  sanitize:
+    # The test programs again, with AddressSanitizer, and a short run of the parser fuzzer.
+    # Nothing built here is shipped: the plugin DLL comes from the build job only.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache AIMP SDK
+        uses: actions/cache@v6
+        with:
+          path: build/_deps/aimp_sdk_v600.zip
+          key: aimp-sdk-v600-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DAIMP_SUBSONIC_SANITIZE=ON -DAIMP_SUBSONIC_FUZZ=ON
+
+      - name: Build tests and fuzzer
+        run: cmake --build build --config Release --target aimp_subsonic_logic_tests aimp_subsonic_security_tests aimp_subsonic_json_tests aimp_subsonic_options_tests aimp_subsonic_fuzz
+
+      - name: Run tests under AddressSanitizer
+        shell: pwsh
+        run: |
+          foreach ($test in @('logic', 'security', 'json', 'options')) {
+            & ".\build\Release\aimp_subsonic_${test}_tests.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Fuzz the parsers for a minute
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path fuzz-work, fuzz-findings | Out-Null
+          & .\build\Release\aimp_subsonic_fuzz.exe fuzz-work tests\fuzz-corpus -max_total_time=60 -timeout=10 -max_len=4096 -artifact_prefix=fuzz-findings\
+          exit $LASTEXITCODE
+
+      - name: Keep what the fuzzer found
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-findings
+          path: fuzz-findings/
+          if-no-files-found: ignore
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -77,7 +120,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
 

@@ -1,0 +1,1 @@
+{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al1","name":"Morning","artist":"The Examples","artistId":"ar1","coverArt":"al-al1","songCount":2,"duration":306,"created":"2024-03-01T10:00:00Z","year":2020,"genre":"Rock","releaseDate":{"year":2020,"month":5,"day":1},"genres":[{"name":"Rock"}]},{"id":"al2","name":"","artist":"Various Artists","songCount":0}]}}}

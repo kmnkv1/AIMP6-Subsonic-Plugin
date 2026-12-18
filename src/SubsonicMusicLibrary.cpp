@@ -322,12 +322,15 @@ public:
     ULONG WINAPI AddRef() override { return AddRefImpl(); }
     ULONG WINAPI Release() override { return ReleaseImpl(); }
 
-    DOUBLE WINAPI GetValueAsFloat(int FieldIndex) override {
+    DOUBLE WINAPI GetValueAsFloat(int FieldIndex) override try {
         switch (FieldAt(FieldIndex)) {
         case Field::Duration: return Row().durationSeconds;
         case Field::Added: return IsoToOleDate(Row().created);
         default: return static_cast<DOUBLE>(GetValueAsInt64(FieldIndex));
         }
+    } catch (...) {
+        LogCurrentException("TrackSelection::GetValueAsFloat");
+        return 0;
     }
 
     int WINAPI GetValueAsInt32(int FieldIndex) override {
@@ -348,7 +351,7 @@ public:
         }
     }
 
-    TChar* WINAPI GetValueAsString(int FieldIndex, int* Length) override {
+    TChar* WINAPI GetValueAsString(int FieldIndex, int* Length) override try {
         const TrackInfo& track = Row();
         const Field field = FieldAt(FieldIndex);
         switch (field) {
@@ -367,6 +370,13 @@ public:
         }
         if (Length) {
             *Length = static_cast<int>(buffer_.size());
+        }
+        return buffer_.data();
+    } catch (...) {
+        LogCurrentException("TrackSelection::GetValueAsString");
+        buffer_.clear();
+        if (Length) {
+            *Length = 0;
         }
         return buffer_.data();
     }
@@ -454,13 +464,16 @@ public:
     ULONG WINAPI AddRef() override { return AddRefImpl(); }
     ULONG WINAPI Release() override { return ReleaseImpl(); }
 
-    HRESULT WINAPI GetDisplayValue(IAIMPString** S) override {
+    HRESULT WINAPI GetDisplayValue(IAIMPString** S) override try {
         if (!S) {
             return E_POINTER;
         }
         const LibraryNode& node = nodes_[row_];
         *S = MakeAimpString(core_.get(), node.caption.empty() ? RootCaption(node.token) : node.caption);
         return *S ? S_OK : E_FAIL;
+    } catch (...) {
+        LogCurrentException("TreeSelection::GetDisplayValue");
+        return E_FAIL;
     }
 
     DWORD WINAPI GetFlags() override {
@@ -477,7 +490,7 @@ public:
         return S_OK;
     }
 
-    HRESULT WINAPI GetValue(IAIMPString** FieldName, VARIANT* Value) override {
+    HRESULT WINAPI GetValue(IAIMPString** FieldName, VARIANT* Value) override try {
         if (!FieldName || !Value) {
             return E_POINTER;
         }
@@ -486,6 +499,9 @@ public:
         Value->vt = VT_BSTR;
         Value->bstrVal = SysAllocString(nodes_[row_].token.c_str());
         return *FieldName && Value->bstrVal ? S_OK : E_OUTOFMEMORY;
+    } catch (...) {
+        LogCurrentException("TreeSelection::GetValue");
+        return E_FAIL;
     }
 
     BOOL WINAPI NextRow() override {
@@ -602,7 +618,7 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::QueryInterface(REFIID riid, void** p
     return S_OK;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsInt32(int PropertyID, int* Value) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsInt32(int PropertyID, int* Value) try {
     if (!Value) {
         return E_POINTER;
     }
@@ -613,9 +629,12 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsInt32(int PropertyID, int*
         return S_OK;
     }
     return E_INVALIDARG;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::GetValueAsInt32");
+    return E_FAIL;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsObject(int PropertyID, REFIID IID, void** Value) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsObject(int PropertyID, REFIID IID, void** Value) try {
     if (!Value) {
         return E_POINTER;
     }
@@ -630,18 +649,23 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsObject(int PropertyID, REF
     default: return E_INVALIDARG;
     }
     return *Value ? S_OK : E_FAIL;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::GetValueAsObject");
+    return E_FAIL;
 }
 
 void WINAPI SubsonicMusicLibraryStorage::Finalize() {
     SafeRelease(manager_);
 }
 
-void WINAPI SubsonicMusicLibraryStorage::Initialize(IAIMPMLDataStorageManager* Manager) {
+void WINAPI SubsonicMusicLibraryStorage::Initialize(IAIMPMLDataStorageManager* Manager) try {
     SafeRelease(manager_);
     manager_ = Manager;
     if (manager_) {
         manager_->AddRef();
     }
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::Initialize");
 }
 
 IAIMPMLDataField* SubsonicMusicLibraryStorage::CreateField(const wchar_t* name, int type, int flags) {
@@ -658,7 +682,7 @@ IAIMPMLDataField* SubsonicMusicLibraryStorage::CreateField(const wchar_t* name, 
     return field;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::GetFields(int Schema, IAIMPObjectList** List) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::GetFields(int Schema, IAIMPObjectList** List) try {
     if (!List) {
         return E_POINTER;
     }
@@ -704,10 +728,13 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetFields(int Schema, IAIMPObjectLis
     }
     *List = list;
     return S_OK;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::GetFields");
+    return E_FAIL;
 }
 
 HRESULT WINAPI SubsonicMusicLibraryStorage::Get(IAIMPObjectList* Fields, VarValue* Values, IAIMPAlbumArtRequest* Request,
-    IAIMPImageContainer** Image) {
+    IAIMPImageContainer** Image) try {
     if (!Fields || !Values || !Image) {
         return E_POINTER;
     }
@@ -724,9 +751,12 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::Get(IAIMPObjectList* Fields, VarValu
         }
     }
     return E_FAIL;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::Get");
+    return E_FAIL;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::GetGroupingPresets(int Schema, IAIMPMLGroupingPresets* Presets) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::GetGroupingPresets(int Schema, IAIMPMLGroupingPresets* Presets) try {
     if (!Presets) {
         return E_POINTER;
     }
@@ -745,9 +775,12 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetGroupingPresets(int Schema, IAIMP
     SafeRelease(name);
     SafeRelease(id);
     return hr;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::GetGroupingPresets");
+    return E_FAIL;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAIMPMLDataFilter* Filter, IUnknown** Data) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAIMPMLDataFilter* Filter, IUnknown** Data) try {
     if (!Fields || !Data) {
         return E_POINTER;
     }
@@ -817,9 +850,12 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
     }
     *Data = result;
     return result ? S_OK : E_OUTOFMEMORY;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::GetData");
+    return E_FAIL;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::AppendFilter(IAIMPMLDataFilterGroup* Filter, IAIMPMLGroupingTreeSelection* Selection) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::AppendFilter(IAIMPMLDataFilterGroup* Filter, IAIMPMLGroupingTreeSelection* Selection) try {
     if (!Filter) {
         return E_POINTER;
     }
@@ -842,13 +878,16 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::AppendFilter(IAIMPMLDataFilterGroup*
     VariantClear(&value);
     field->Release();
     return hr;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::AppendFilter");
+    return E_FAIL;
 }
 
 DWORD WINAPI SubsonicMusicLibraryStorage::GetCapabilities() {
     return AIMPML_GROUPINGTREEDATAPROVIDER_CAP_HIDEALLDATA | AIMPML_GROUPINGTREEDATAPROVIDER_CAP_DONTSORT;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPMLGroupingTreeSelection* Selection, IAIMPMLGroupingTreeDataProviderSelection** Data) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPMLGroupingTreeSelection* Selection, IAIMPMLGroupingTreeDataProviderSelection** Data) try {
     if (!Data) {
         return E_POINTER;
     }
@@ -864,11 +903,17 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPMLGroupingTreeSelection
     }
     *Data = new TreeSelection(core_.get(), std::move(nodes));
     return S_OK;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::GetData");
+    return E_FAIL;
 }
 
-HRESULT WINAPI SubsonicMusicLibraryStorage::GetFieldForAlphabeticIndex(IAIMPString** FieldName) {
+HRESULT WINAPI SubsonicMusicLibraryStorage::GetFieldForAlphabeticIndex(IAIMPString** FieldName) try {
     if (FieldName) {
         *FieldName = nullptr;
     }
     return E_NOTIMPL; // the tree is not an alphabetical list
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::GetFieldForAlphabeticIndex");
+    return E_FAIL;
 }

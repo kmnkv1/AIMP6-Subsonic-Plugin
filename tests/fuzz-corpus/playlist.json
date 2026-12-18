@@ -1,0 +1,1 @@
+{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Evening","owner":"listener","songCount":2,"entry":[{"id":"s1","title":"First Light","albumId":"al1","artists":[{"id":"ar1","name":"The Examples"}]},{"id":"s2","title":"Second","albumId":"al1"}]}}}

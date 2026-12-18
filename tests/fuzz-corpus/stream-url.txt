@@ -1,0 +1,1 @@
+http://music.example.com/rest/stream.view?u=listener&t=0123456789abcdef&s=abc&v=1.16.1&c=aimp-subsonic&f=json&id=s%201&format=raw

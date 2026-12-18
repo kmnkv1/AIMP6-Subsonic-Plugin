@@ -119,10 +119,7 @@ void RedactKeyValue(std::wstring& value, const std::wstring& key) {
 
 } // namespace
 
-void LogInfo(const std::wstring& message) {
-    if (!g_debugLoggingEnabled.load()) {
-        return;
-    }
+static void WriteLog(const std::wstring& message) {
     static std::mutex mutex;
     std::lock_guard lock(mutex);
     const auto path = DataDirectory() / L"aimp_subsonic.log";
@@ -139,6 +136,27 @@ void LogInfo(const std::wstring& message) {
         return;
     }
     file << WideToUtf8(L"[" + NowText() + L"] " + RedactSensitiveText(message) + L"\r\n");
+}
+
+void LogInfo(const std::wstring& message) {
+    if (g_debugLoggingEnabled.load()) {
+        WriteLog(message);
+    }
+}
+
+void LogCurrentException(const char* where) noexcept {
+    try {
+        std::string what = "unknown exception";
+        try {
+            throw;
+        } catch (const std::exception& error) {
+            what = error.what();
+        } catch (...) {
+        }
+        WriteLog(L"Exception stopped in " + Utf8ToWideString(where) + L": " + Utf8ToWideString(what));
+    } catch (...) {
+        // Out of memory or no log file: there is nothing left to report with.
+    }
 }
 
 void SetDebugLoggingEnabled(bool enabled) {

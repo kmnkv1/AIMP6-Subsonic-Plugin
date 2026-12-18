@@ -42,7 +42,11 @@ public:
     }
     ULONG WINAPI AddRef() override { return AddRefImpl(); }
     ULONG WINAPI Release() override { return ReleaseImpl(); }
-    void WINAPI Execute(IAIMPTaskOwner*) override { action_(); }
+    void WINAPI Execute(IAIMPTaskOwner*) override try {
+        action_();
+    } catch (...) {
+        LogCurrentException("main-thread task");
+    }
 
 private:
     std::function<void()> action_;
@@ -66,7 +70,11 @@ public:
     }
     ULONG WINAPI AddRef() override { return AddRefImpl(); }
     ULONG WINAPI Release() override { return ReleaseImpl(); }
-    void WINAPI OnExecute(IUnknown*) override { action_(); }
+    void WINAPI OnExecute(IUnknown*) override try {
+        action_();
+    } catch (...) {
+        LogCurrentException("menu command");
+    }
 
 private:
     std::function<void()> action_;
@@ -154,55 +162,6 @@ std::vector<std::wstring> PlaylistSongIds(IAIMPPlaylist* playlist) {
 
 } // namespace
 
-void Worker::Start(std::function<void()> tick, std::chrono::seconds interval) {
-    tick_ = std::move(tick);
-    interval_ = interval;
-    thread_ = std::thread([this] { Run(); });
-}
-
-void Worker::Post(std::function<void()> job) {
-    {
-        std::lock_guard lock(mutex_);
-        if (stopping_) {
-            return;
-        }
-        jobs_.push_back(std::move(job));
-    }
-    wake_.notify_one();
-}
-
-void Worker::Stop() {
-    {
-        std::lock_guard lock(mutex_);
-        stopping_ = true;
-        jobs_.clear();
-    }
-    wake_.notify_one();
-    if (thread_.joinable()) {
-        thread_.join();
-    }
-}
-
-void Worker::Run() {
-    std::unique_lock lock(mutex_);
-    while (!stopping_) {
-        if (jobs_.empty()) {
-            const bool woken = wake_.wait_for(lock, interval_, [this] { return stopping_ || !jobs_.empty(); });
-            if (!woken && tick_) {
-                lock.unlock();
-                tick_();
-                lock.lock();
-            }
-            continue;
-        }
-        auto job = std::move(jobs_.front());
-        jobs_.pop_front();
-        lock.unlock();
-        job();
-        lock.lock();
-    }
-}
-
 AimpSubsonicPlugin::~AimpSubsonicPlugin() {
     Finalize();
 }
@@ -245,7 +204,7 @@ DWORD WINAPI AimpSubsonicPlugin::InfoGetCategories() {
     return AIMP_PLUGIN_CATEGORY_ADDONS;
 }
 
-HRESULT WINAPI AimpSubsonicPlugin::Initialize(IAIMPCore* Core) {
+HRESULT WINAPI AimpSubsonicPlugin::Initialize(IAIMPCore* Core) try {
     if (!Core) {
         return E_POINTER;
     }
@@ -309,9 +268,13 @@ HRESULT WINAPI AimpSubsonicPlugin::Initialize(IAIMPCore* Core) {
         });
     }, kAutoRefreshInterval);
     return S_OK;
+} catch (...) {
+    LogCurrentException("AimpSubsonicPlugin::Initialize");
+    Finalize(); // whatever was set up is taken down again
+    return E_FAIL;
 }
 
-HRESULT WINAPI AimpSubsonicPlugin::Finalize() {
+HRESULT WINAPI AimpSubsonicPlugin::Finalize() try {
     if (!core_.get()) {
         return S_OK;
     }
@@ -339,12 +302,15 @@ HRESULT WINAPI AimpSubsonicPlugin::Finalize() {
     client_.reset();
     core_.reset(nullptr);
     return S_OK;
+} catch (...) {
+    LogCurrentException("AimpSubsonicPlugin::Finalize");
+    return E_FAIL;
 }
 
 void WINAPI AimpSubsonicPlugin::SystemNotification(int, IUnknown*) {
 }
 
-void WINAPI AimpSubsonicPlugin::CoreMessage(DWORD AMessage, int, void*, HRESULT*) {
+void WINAPI AimpSubsonicPlugin::CoreMessage(DWORD AMessage, int, void*, HRESULT*) try {
     switch (AMessage) {
     case AIMP_MSG_EVENT_LOADED:
         loaded_ = true;
@@ -371,6 +337,8 @@ void WINAPI AimpSubsonicPlugin::CoreMessage(DWORD AMessage, int, void*, HRESULT*
     default:
         break;
     }
+} catch (...) {
+    LogCurrentException("AimpSubsonicPlugin::CoreMessage");
 }
 
 void AimpSubsonicPlugin::OnPlaybackEvent(bool started) {
@@ -421,9 +389,13 @@ void AimpSubsonicPlugin::TestConnection(const SubsonicConfig& config, std::funct
     StopConnectionTest();
     testClient_ = std::make_shared<SubsonicClient>(config);
     testThread_ = std::thread([this, client = testClient_, done = std::move(done)] {
-        std::wstring error;
-        const bool ok = client->Ping(&error);
-        RunOnMainThread([done, ok, error] { done(ok, error); });
+        try {
+            std::wstring error;
+            const bool ok = client->Ping(&error);
+            RunOnMainThread([done, ok, error] { done(ok, error); });
+        } catch (...) {
+            LogCurrentException("connection test");
+        }
     });
 }
 
@@ -456,9 +428,19 @@ void AimpSubsonicPlugin::RefreshLibrary(RefreshReason reason) {
     musicLibrary_->SetRefreshing(true);
     worker_.Post([this, reason, client = client_, previous = store_.Get()] {
         std::wstring error;
-        auto index = FetchLibraryIndex(*client, previous.get(), reason == RefreshReason::Manual, &error);
-        const bool ok = index != nullptr;
-        const bool changed = ok && store_.Publish(std::move(index), client->MetadataCacheKey());
+        bool ok = false;
+        bool changed = false;
+        try {
+            auto index = FetchLibraryIndex(*client, previous.get(), reason == RefreshReason::Manual, &error);
+            ok = index != nullptr;
+            changed = ok && store_.Publish(std::move(index), client->MetadataCacheKey());
+        } catch (...) {
+            LogCurrentException("library refresh");
+            ok = changed = false;
+            error = Tr(L"Internal error; details are in aimp_subsonic.log.",
+                L"Внутренняя ошибка; подробности в aimp_subsonic.log.", L"内部错误；详情见 aimp_subsonic.log。");
+        }
+        // Always reported, so the "refreshing" state ends even after a failure.
         RunOnMainThread([this, reason, ok, changed, error] { OnRefreshFinished(reason, ok, changed, error); });
     });
 }

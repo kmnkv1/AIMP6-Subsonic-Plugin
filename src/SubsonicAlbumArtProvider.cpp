@@ -1,3 +1,4 @@
+#include "Diagnostics.h"
 #include "SubsonicAlbumArtProvider.h"
 
 #include <fstream>
@@ -26,12 +27,15 @@ HRESULT WINAPI SubsonicAlbumArtProvider::QueryInterface(REFIID riid, void** ppvO
     return E_NOINTERFACE;
 }
 
-HRESULT WINAPI SubsonicAlbumArtProvider::Get(IAIMPFileInfo* FileInfo, IAIMPAlbumArtRequest* Request, IAIMPImageContainer** Image) {
+HRESULT WINAPI SubsonicAlbumArtProvider::Get(IAIMPFileInfo* FileInfo, IAIMPAlbumArtRequest* Request, IAIMPImageContainer** Image) try {
     if (!Image) {
         return E_POINTER;
     }
     *Image = nullptr;
     return GetForSong(PlaylistBridge::ExtractSubsonicSongId(FileInfo), Request, Image);
+} catch (...) {
+    LogCurrentException("SubsonicAlbumArtProvider::Get");
+    return E_FAIL;
 }
 
 HRESULT SubsonicAlbumArtProvider::GetForSong(const std::wstring& songId, IAIMPAlbumArtRequest* Request, IAIMPImageContainer** Image) {

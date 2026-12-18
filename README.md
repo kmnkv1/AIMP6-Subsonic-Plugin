@@ -6,7 +6,7 @@
 
 The plugin adds a Navidrome or other Subsonic-compatible server to AIMP's Music Library: browse, search and play the server's music like a local collection.
 
-Version 2.0.0. Built for 64-bit (x64) and 32-bit (x86) AIMP 6; only the x64 build has been tried in a running AIMP (6.00, with Navidrome 0.65).
+Version 2.0.1. Built for 64-bit (x64) and 32-bit (x86) AIMP 6; only the x64 build has been tried in a running AIMP (6.00, with Navidrome 0.65).
 
 ## Credits
 
@@ -96,5 +96,7 @@ build\Release\aimp_subsonic_security_tests.exe
 build\Release\aimp_subsonic_json_tests.exe
 build\Release\aimp_subsonic_options_tests.exe
 ```
+
+`-DAIMP_SUBSONIC_SANITIZE=ON` builds the test programs with AddressSanitizer, and `-DAIMP_SUBSONIC_FUZZ=ON` adds `aimp_subsonic_fuzz`, a libFuzzer target for the parsers with seeds in `tests/fuzz-corpus` (both MSVC x64 only; the plugin DLL is never built with a sanitizer).
 
 The version is written once, in `src/Version.h`; `.github/check-version.ps1` checks that `CHANGELOG.md` and a release tag agree with it.

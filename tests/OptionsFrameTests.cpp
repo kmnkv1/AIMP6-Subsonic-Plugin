@@ -4,7 +4,9 @@
 
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 
 #include "apiCore.h"
 #include "apiOptions.h"
@@ -133,10 +135,17 @@ int wmain(int argc, wchar_t* argv[]) {
         "the password is stored protected only");
 
     int applied = 0;
+    bool failing = false; // makes the plugin side throw, as it would without memory or threads
     SubsonicOptionsFrame::TestDone finishTest;
     auto* frame = new SubsonicOptionsFrame(&player,
-        [&](const SubsonicConfig&) { ++applied; },
-        [&](const SubsonicConfig&, SubsonicOptionsFrame::TestDone done) { finishTest = std::move(done); });
+        [&](const SubsonicConfig&) {
+            ++applied;
+            if (failing) throw std::runtime_error("made-up failure in apply");
+        },
+        [&](const SubsonicConfig&, SubsonicOptionsFrame::TestDone done) {
+            if (failing) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            finishTest = std::move(done);
+        });
 
     const int showPercent = argc > 2 ? _wtoi(argv[1]) : 0;
     HWND parent = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"AIMP Subsonic options test", WS_POPUP | (showPercent ? WS_VISIBLE : 0) /* off screen: PrintWindow still sees it */,
@@ -203,6 +212,17 @@ int wmain(int argc, wchar_t* argv[]) {
         finishTest(false, L"The server cannot be reached.");
         Check(IsWindowEnabled(testButton), "the button comes back with the result");
     }
+
+    // Exceptions stop at the entry points AIMP and Windows call: no crash, and the page stays usable.
+    failing = true;
+    const int appliedBefore = applied;
+    frame->Notification(AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_SAVE);
+    Check(applied == appliedBefore + 1, "a throwing apply was reached and stopped at Notification");
+    SendMessageW(testButton, BM_CLICK, 0, 0);
+    Check(IsWindowEnabled(testButton), "a test that cannot start leaves its button enabled");
+    failing = false;
+    SendMessageW(testButton, BM_CLICK, 0, 0);
+    Check(!IsWindowEnabled(testButton), "the page still works after the failures");
 
     if (showPercent) {
         const DWORD until = GetTickCount() + static_cast<DWORD>(_wtoi(argv[2])) * 1000;

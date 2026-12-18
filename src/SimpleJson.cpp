@@ -219,11 +219,14 @@ bool SkipJsonValue(const std::string& text, size_t& pos) {
         pos += array->size();
         return true;
     }
+    const size_t start = pos;
     while (pos < text.size() && text[pos] != ',' && text[pos] != '}' && text[pos] != ']' &&
         !std::isspace(static_cast<unsigned char>(text[pos]))) {
         ++pos;
     }
-    return true;
+    // A value has at least one character. Saying "skipped" without moving made callers
+    // loop forever on a stray '}' or ']' (found by the fuzzer).
+    return pos > start;
 }
 
 // Finds the value position of `key` looking only at the top level of a JSON

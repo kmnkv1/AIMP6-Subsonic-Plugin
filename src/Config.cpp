@@ -200,7 +200,8 @@ void ConfigSetInt(IAIMPCore* core, IAIMPConfig* config, const std::wstring& key,
 std::wstring PluginDirectory() {
     wchar_t path[MAX_PATH]{};
     if (!GetModuleFileNameW(g_moduleHandle, path, MAX_PATH)) {
-        return std::filesystem::current_path().wstring();
+        std::error_code ec;
+        return std::filesystem::current_path(ec).wstring();
     }
     return std::filesystem::path(path).parent_path().wstring();
 }

@@ -1,0 +1,1 @@
+{"subsonic-response":{"status":"ok","album":{"id":"al1","name":"Morning","artist":"The Examples","artistId":"ar1","coverArt":"al-al1","songCount":1,"year":2020,"song":[{"id":"s1","title":"First Light","album":"Morning","artist":"The Examples","albumId":"al1","track":1,"duration":245,"suffix":"flac"}]}}}

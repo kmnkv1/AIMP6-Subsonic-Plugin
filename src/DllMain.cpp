@@ -1,5 +1,6 @@
 #include <windows.h>
 
+#include "Diagnostics.h"
 #include "AimpPlugin.h"
 
 HMODULE g_moduleHandle = nullptr;
@@ -18,10 +19,13 @@ extern "C"
 #else
 extern "C" __declspec(dllexport)
 #endif
-HRESULT WINAPI AIMPPluginGetHeader(IAIMPPlugin** Header) {
+HRESULT WINAPI AIMPPluginGetHeader(IAIMPPlugin** Header) try {
     if (!Header) {
         return E_POINTER;
     }
     *Header = new AimpSubsonicPlugin();
     return *Header ? S_OK : E_OUTOFMEMORY;
+} catch (...) {
+    LogCurrentException("AIMPPluginGetHeader");
+    return E_OUTOFMEMORY;
 }

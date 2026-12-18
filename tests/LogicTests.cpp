@@ -16,6 +16,7 @@
 #include "PlaybackTracker.h"
 #include "PlaylistBridge.h"
 #include "SubsonicClient.h"
+#include "Worker.h"
 #include "i18n.h"
 
 HMODULE g_moduleHandle = nullptr;
@@ -322,6 +323,22 @@ void TestRefreshFailures() {
 
 } // namespace
 
+// A job that throws must not take the player down, and must not stop the jobs after it.
+void TestWorkerSurvivesThrowingJobs() {
+    std::atomic<int> done{0};
+    {
+        Worker worker;
+        worker.Start([] {}, std::chrono::seconds(60));
+        worker.Post([] { throw std::runtime_error("made-up failure"); });
+        worker.Post([] { throw 42; });
+        worker.Post([&] { ++done; });
+        for (int i = 0; i < 200 && done == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    Expect(done == 1, "the worker runs the next job after one that threw");
+}
+
 int main() {
     TestIndex(*SampleIndex());
     TestIndexJson();
@@ -329,6 +346,7 @@ int main() {
     TestSongId();
     TestLanguage();
     TestRefreshFailures();
+    TestWorkerSurvivesThrowingJobs();
     if (g_failures == 0) {
         std::cout << "logic tests passed\n";
     }

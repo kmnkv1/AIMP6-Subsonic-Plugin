@@ -6,7 +6,7 @@
 
 Плагин добавляет в фонотеку AIMP сервер Navidrome или другой сервер, совместимый с Subsonic: музыку с сервера можно просматривать, искать и слушать как локальную коллекцию.
 
-Версия 2.0.0. Собирается для 64-битного (x64) и 32-битного (x86) AIMP 6; в работающем AIMP проверена только сборка x64 (AIMP 6.00, Navidrome 0.65).
+Версия 2.0.1. Собирается для 64-битного (x64) и 32-битного (x86) AIMP 6; в работающем AIMP проверена только сборка x64 (AIMP 6.00, Navidrome 0.65).
 
 ## Благодарности
 
@@ -96,5 +96,7 @@ build\Release\aimp_subsonic_security_tests.exe
 build\Release\aimp_subsonic_json_tests.exe
 build\Release\aimp_subsonic_options_tests.exe
 ```
+
+`-DAIMP_SUBSONIC_SANITIZE=ON` собирает тесты с AddressSanitizer, а `-DAIMP_SUBSONIC_FUZZ=ON` добавляет `aimp_subsonic_fuzz` – цель libFuzzer для парсеров с начальными примерами в `tests/fuzz-corpus` (только MSVC x64; сам плагин с санитайзером не собирается).
 
 Версия записана в одном месте, в `src/Version.h`; `.github/check-version.ps1` проверяет, что `CHANGELOG.md` и тег релиза с ней совпадают.

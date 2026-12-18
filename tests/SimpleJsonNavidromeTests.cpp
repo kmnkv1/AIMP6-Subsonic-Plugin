@@ -215,6 +215,14 @@ void TestStatusLookupStaysDeep() {
     Expect(JsonGetString(failed, "status").value_or("") == "failed", "failed status readable");
 }
 
+// Inputs the fuzzer found. Each one made a parser misbehave; they must return, with whatever they can read.
+void TestFuzzerFindings() {
+    // A stray '}' inside an array: the element loop did not move and never ended.
+    const auto albums = ParseAlbums(
+        R"({"albumList2":{"album":[{"id":"al1","name":"Morning","releaseDate":{"year":2020,"daysts","songCount":5}]}}})", "album");
+    Expect(albums.size() == 1 && albums[0].id == L"al1", "a stray brace in an album list ends the list");
+}
+
 } // namespace
 
 int main() {
@@ -226,6 +234,7 @@ int main() {
     TestStarred2();
     TestPlaylistEntries();
     TestStatusLookupStaysDeep();
+    TestFuzzerFindings();
 
     if (g_ok) {
         std::cout << "All Navidrome JSON parser tests passed.\n";

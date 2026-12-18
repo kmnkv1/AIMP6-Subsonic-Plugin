@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.1
+
+Robustness only; nothing looks or works differently.
+
+- An internal error in the plugin can no longer close AIMP. It is stopped where AIMP or Windows calls the plugin, written to `aimp_subsonic.log` (also when the debug log is off), and the plugin carries on: a failed refresh ends instead of staying "loading", and the connection test button comes back.
+- A damaged answer from the server, or a damaged cache file, could make the library refresh hang forever and keep AIMP from closing. Found by fuzzing the parsers; fixed.
+- The tests now also run under AddressSanitizer, and the parsers are fuzzed on every build.
+
 ## 2.0.0
 
 For AIMP 6 only. AIMP 5 and older are not supported any more; the plugin refuses to load there. Built for x64 and x86; only the x64 build has been tried in a running AIMP. There is no arm64ec build.

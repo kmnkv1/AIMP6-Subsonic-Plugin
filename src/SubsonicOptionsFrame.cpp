@@ -46,7 +46,7 @@ std::wstring Trimmed(std::wstring text) {
 HWND g_tabHost = nullptr;
 HHOOK g_tabHook = nullptr;
 
-LRESULT CALLBACK TabHook(int code, WPARAM wParam, LPARAM lParam) {
+LRESULT CALLBACK TabHook(int code, WPARAM wParam, LPARAM lParam) try {
     auto* message = reinterpret_cast<MSG*>(lParam);
     if (code == HC_ACTION && wParam == PM_REMOVE && message->message == WM_KEYDOWN && message->wParam == VK_TAB &&
         g_tabHost && IsChild(g_tabHost, message->hwnd) && GetKeyState(VK_CONTROL) >= 0) {
@@ -60,6 +60,9 @@ LRESULT CALLBACK TabHook(int code, WPARAM wParam, LPARAM lParam) {
             message->message = WM_NULL;
         }
     }
+    return CallNextHookEx(g_tabHook, code, wParam, lParam);
+} catch (...) {
+    LogCurrentException("TabHook");
     return CallNextHookEx(g_tabHook, code, wParam, lParam);
 }
 
@@ -95,15 +98,18 @@ HRESULT WINAPI SubsonicOptionsFrame::QueryInterface(REFIID riid, void** ppvObjec
     return E_NOINTERFACE;
 }
 
-HRESULT WINAPI SubsonicOptionsFrame::GetName(IAIMPString** S) {
+HRESULT WINAPI SubsonicOptionsFrame::GetName(IAIMPString** S) try {
     if (!S) {
         return E_POINTER;
     }
     *S = MakeAimpString(core_.get(), L"Subsonic");
     return *S ? S_OK : E_FAIL;
+} catch (...) {
+    LogCurrentException("SubsonicOptionsFrame::GetName");
+    return E_FAIL;
 }
 
-HWND WINAPI SubsonicOptionsFrame::CreateFrame(HWND ParentWnd) {
+HWND WINAPI SubsonicOptionsFrame::CreateFrame(HWND ParentWnd) try {
     DestroyFrame();
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -126,9 +132,13 @@ HWND WINAPI SubsonicOptionsFrame::CreateFrame(HWND ParentWnd) {
     LayoutControls();
     LoadIntoControls(LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig()));
     return host_;
+} catch (...) {
+    LogCurrentException("SubsonicOptionsFrame::CreateFrame");
+    DestroyFrame();
+    return nullptr;
 }
 
-void WINAPI SubsonicOptionsFrame::DestroyFrame() {
+void WINAPI SubsonicOptionsFrame::DestroyFrame() try {
     if (host_) {
         UnhookWindowsHookEx(g_tabHook);
         g_tabHook = nullptr;
@@ -150,9 +160,11 @@ void WINAPI SubsonicOptionsFrame::DestroyFrame() {
         DeleteObject(editBackgroundBrush_);
         editBackgroundBrush_ = nullptr;
     }
+} catch (...) {
+    LogCurrentException("SubsonicOptionsFrame::DestroyFrame");
 }
 
-void WINAPI SubsonicOptionsFrame::Notification(int ID) {
+void WINAPI SubsonicOptionsFrame::Notification(int ID) try {
     if (!host_) {
         return;
     }
@@ -170,9 +182,11 @@ void WINAPI SubsonicOptionsFrame::Notification(int ID) {
     default:
         break;
     }
+} catch (...) {
+    LogCurrentException("SubsonicOptionsFrame::Notification");
 }
 
-LRESULT CALLBACK SubsonicOptionsFrame::WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+LRESULT CALLBACK SubsonicOptionsFrame::WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) try {
     if (message == WM_NCCREATE) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA,
             reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams));
@@ -182,6 +196,9 @@ LRESULT CALLBACK SubsonicOptionsFrame::WindowProc(HWND hwnd, UINT message, WPARA
         return frame->HandleMessage(message, wParam, lParam);
     }
     return DefWindowProcW(hwnd, message, wParam, lParam);
+} catch (...) {
+    LogCurrentException("SubsonicOptionsFrame::WindowProc");
+    return 0;
 }
 
 LRESULT SubsonicOptionsFrame::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
@@ -499,14 +516,21 @@ void SubsonicOptionsFrame::TestConnection() {
     }
     SetStatus(Status::Neutral, Tr(L"Connecting\x2026", L"Подключение\x2026", L"正在连接\x2026"));
     EnableWindow(testButton_, FALSE);
-    test_(config, [this, generation = ++testGeneration_](bool ok, std::wstring error) {
-        if (!host_ || generation != testGeneration_) {
-            return; // the page was closed or reloaded meanwhile
-        }
+    try {
+        test_(config, [this, generation = ++testGeneration_](bool ok, std::wstring error) {
+            if (!host_ || generation != testGeneration_) {
+                return; // the page was closed or reloaded meanwhile
+            }
+            EnableWindow(testButton_, TRUE);
+            SetStatus(ok ? Status::Ok : Status::Error,
+                ok ? Tr(L"Connected.", L"Подключение установлено.", L"连接成功。") : error);
+        });
+    } catch (...) {
+        // The test could not even start (no thread, no memory): the button must not stay disabled.
+        LogCurrentException("SubsonicOptionsFrame::TestConnection");
         EnableWindow(testButton_, TRUE);
-        SetStatus(ok ? Status::Ok : Status::Error,
-            ok ? Tr(L"Connected.", L"Подключение установлено.", L"连接成功。") : error);
-    });
+        SetStatus(Status::Error, Tr(L"The test could not be started.", L"Не удалось запустить проверку.", L"无法开始测试。"));
+    }
 }
 
 void SubsonicOptionsFrame::SetStatus(Status status, const std::wstring& text) {

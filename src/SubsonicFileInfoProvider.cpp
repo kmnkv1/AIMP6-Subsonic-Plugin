@@ -1,3 +1,4 @@
+#include "Diagnostics.h"
 #include "SubsonicFileInfoProvider.h"
 
 #include "PlaylistBridge.h"
@@ -15,7 +16,7 @@ HRESULT WINAPI SubsonicFileInfoProvider::QueryInterface(REFIID riid, void** ppvO
     return E_NOINTERFACE;
 }
 
-HRESULT WINAPI SubsonicFileInfoProvider::GetFileInfo(IAIMPString* FileURI, IAIMPFileInfo* Info) {
+HRESULT WINAPI SubsonicFileInfoProvider::GetFileInfo(IAIMPString* FileURI, IAIMPFileInfo* Info) try {
     if (!FileURI || !Info) {
         return E_POINTER;
     }
@@ -27,4 +28,7 @@ HRESULT WINAPI SubsonicFileInfoProvider::GetFileInfo(IAIMPString* FileURI, IAIMP
     const LibraryIndexPtr index = store_->Get();
     const TrackInfo* track = index->FindTrack(songId);
     return track ? PlaylistBridge::SetFileInfo(core_.get(), Info, uri, *track) : E_FAIL;
+} catch (...) {
+    LogCurrentException("SubsonicFileInfoProvider::GetFileInfo");
+    return E_FAIL;
 }

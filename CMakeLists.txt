@@ -74,6 +74,7 @@ add_library(aimp_subsonic SHARED
   src/SubsonicOptionsFrame.cpp
   src/Url.cpp
   src/Version.rc
+  src/Worker.cpp
   src/i18n.cpp
 )
 
@@ -113,8 +114,7 @@ add_executable(aimp_subsonic_load_tests EXCLUDE_FROM_ALL tests/PluginLoadTests.c
 target_include_directories(aimp_subsonic_load_tests PRIVATE "${AIMP_SDK_CPP_DIR}")
 
 # Everything that can be exercised without a running AIMP.
-add_executable(aimp_subsonic_logic_tests EXCLUDE_FROM_ALL
-  tests/LogicTests.cpp
+set(_logic_sources
   src/AimpString.cpp
   src/ComBase.cpp
   src/Config.cpp
@@ -127,6 +127,7 @@ add_executable(aimp_subsonic_logic_tests EXCLUDE_FROM_ALL
   src/Url.cpp
   src/i18n.cpp
 )
+add_executable(aimp_subsonic_logic_tests EXCLUDE_FROM_ALL tests/LogicTests.cpp src/Worker.cpp ${_logic_sources})
 
 target_include_directories(aimp_subsonic_logic_tests PRIVATE
   "${AIMP_SDK_CPP_DIR}"
@@ -200,4 +201,32 @@ target_link_libraries(aimp_subsonic_security_tests PRIVATE
 
 if(MSVC)
   target_compile_options(aimp_subsonic_security_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+endif()
+
+# Checks for the test programs only; the plugin DLL is never built with a sanitizer.
+option(AIMP_SUBSONIC_SANITIZE "Build the test programs with AddressSanitizer (MSVC, x64)" OFF)
+option(AIMP_SUBSONIC_FUZZ "Add the libFuzzer target aimp_subsonic_fuzz (MSVC, x64)" OFF)
+
+if(AIMP_SUBSONIC_FUZZ AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  add_executable(aimp_subsonic_fuzz EXCLUDE_FROM_ALL tests/FuzzParsers.cpp ${_logic_sources})
+  target_include_directories(aimp_subsonic_fuzz PRIVATE "${AIMP_SDK_CPP_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_definitions(aimp_subsonic_fuzz PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_compile_options(aimp_subsonic_fuzz PRIVATE /EHsc /utf-8 /fsanitize=fuzzer)
+  target_link_libraries(aimp_subsonic_fuzz PRIVATE winhttp advapi32 crypt32 user32)
+  set_property(TARGET aimp_subsonic_fuzz PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+if((AIMP_SUBSONIC_SANITIZE OR AIMP_SUBSONIC_FUZZ) AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  set(_sanitized aimp_subsonic_logic_tests aimp_subsonic_json_tests aimp_subsonic_security_tests aimp_subsonic_options_tests)
+  if(TARGET aimp_subsonic_fuzz)
+    list(APPEND _sanitized aimp_subsonic_fuzz)
+  endif()
+  get_filename_component(_msvc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  foreach(_target IN LISTS _sanitized)
+    target_compile_options(${_target} PRIVATE /fsanitize=address /Zi)
+    target_link_options(${_target} PRIVATE /DEBUG /INCREMENTAL:NO)
+    # The sanitizer's runtime DLL lives next to the compiler; the test needs it next to itself.
+    add_custom_command(TARGET ${_target} POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_msvc_bin}/clang_rt.asan_dynamic-x86_64.dll" "$<TARGET_FILE_DIR:${_target}>")
+  endforeach()
 endif()
