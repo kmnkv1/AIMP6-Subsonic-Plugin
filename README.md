@@ -6,7 +6,7 @@
 
 The plugin adds a Navidrome or other Subsonic-compatible server to AIMP's Music Library: browse, search and play the server's music like a local collection.
 
-Version 2.0.1. Built for 64-bit (x64) and 32-bit (x86) AIMP 6; only the x64 build has been tried in a running AIMP (6.00, with Navidrome 0.65).
+Version 2.0.2. Built for 64-bit (x64) and 32-bit (x86) AIMP 6; only the x64 build has been tried in a running AIMP (6.00, with Navidrome 0.65).
 
 ## Credits
 
@@ -35,10 +35,14 @@ The commands live in one `Subsonic` submenu, both in AIMP's main menu under Util
 
 ## Install
 
-1. Close AIMP.
-2. Take the build that matches your AIMP (x64 or x86) and copy `aimp_subsonic.dll` to `AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll`.
+1. Download `aimp_subsonic-vX.Y.Z.aimppack` from the [latest release](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest) and open it (double-click, or drop it on AIMP). AIMP installs the plugin into its profile folder without administrator rights and offers to restart. The one package serves 32-bit and 64-bit AIMP.
+2. By hand instead: close AIMP, take the zip that matches your AIMP (x64 or x86) and copy `aimp_subsonic.dll` to `AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll`.
 3. Start AIMP, open Options → Plugins → Subsonic, enter the server address, username and password, and press `Test connection`.
 4. Open the Music Library and choose `Subsonic`. The library loads by itself.
+
+### Updates
+
+Once a day the plugin asks GitHub whether a newer release exists. If one does, `Subsonic → Install update X.Y.Z` appears in the menu and the settings page shows it next to `Install`; `Check now` on that page asks at once. Installing downloads the `.aimppack` from GitHub, checks it against the SHA-256 GitHub publishes for it, and hands it to AIMP, which asks before installing; then restart AIMP. The request carries the plugin's version and nothing else: no server address, no user name, no cookies. `Check for plugin updates once a day` in the settings switches the daily check off.
 
 ### Upgrading from 1.x
 
@@ -55,6 +59,7 @@ Replace the DLL. Settings and the saved password are kept. The old cache next to
 | Keep the library up to date automatically | on | |
 | Allow self-signed HTTPS certificates | off | Only for your own server on a network you trust. It applies to the plugin's requests; AIMP itself opens the stream URLs. |
 | Write a debug log | off | |
+| Check for plugin updates once a day | on | See Updates above. |
 
 ## Where data is kept
 
@@ -77,7 +82,7 @@ Settings are in AIMP's configuration, section `[AIMPSubsonic]`.
 
 ## Build
 
-CMake, C++17, Visual Studio 2022 or newer. The official AIMP SDK 6.00 is found in `-DAIMP_SDK_DIR=...`, `%AIMP_SDK_DIR%` or `third_party/aimp_sdk`; otherwise CMake downloads it from aimp.ru and checks its SHA-256.
+CMake, C++23, Visual Studio 2022 or newer. The official AIMP SDK 6.00 is found in `-DAIMP_SDK_DIR=...`, `%AIMP_SDK_DIR%` or `third_party/aimp_sdk`; otherwise CMake downloads it from aimp.ru and checks its SHA-256.
 
 ```powershell
 cmake -S . -B build -A x64
@@ -89,12 +94,8 @@ For 32-bit AIMP configure with `-A Win32`.
 Tests (no AIMP and no server needed):
 
 ```powershell
-cmake --build build --config Release --target aimp_subsonic_load_tests aimp_subsonic_logic_tests aimp_subsonic_security_tests aimp_subsonic_json_tests aimp_subsonic_options_tests
-build\Release\aimp_subsonic_load_tests.exe (Resolve-Path build\Release\aimp_subsonic.dll)
-build\Release\aimp_subsonic_logic_tests.exe
-build\Release\aimp_subsonic_security_tests.exe
-build\Release\aimp_subsonic_json_tests.exe
-build\Release\aimp_subsonic_options_tests.exe
+cmake --build build --config Release --target aimp_subsonic_tests
+ctest --test-dir build -C Release --output-on-failure
 ```
 
 `-DAIMP_SUBSONIC_SANITIZE=ON` builds the test programs with AddressSanitizer, and `-DAIMP_SUBSONIC_FUZZ=ON` adds `aimp_subsonic_fuzz`, a libFuzzer target for the parsers with seeds in `tests/fuzz-corpus` (both MSVC x64 only; the plugin DLL is never built with a sanitizer).

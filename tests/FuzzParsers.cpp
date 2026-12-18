@@ -6,10 +6,10 @@
 #include <string>
 #include <windows.h>
 
-#include "LibraryIndex.h"
-#include "PlaylistBridge.h"
-#include "SimpleJson.h"
-#include "Url.h"
+#include "Library.h"
+#include "Client.h"
+#include "Json.h"
+#include "Common.h"
 
 HMODULE g_moduleHandle = nullptr;
 
@@ -21,12 +21,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     ParseTrackArray(text, "entry");
     ParseAlbumTracks(text);
     ParseAlbums(text, "album");
-    ParsePlaylists(text);
-    ParseArtists(text);
+    ParsePlaylists(text, "playlist");
     JsonGetString(text, "status");
     JsonGetInt(text, "count");
-    JsonGetBool(text, "scanning");
     JsonGetStringArray(text, "serverIds");
+    ParseLatestRelease(text); // GitHub's answer to the update check
 
     // The index cache, and the code that then walks what was read.
     if (const auto index = LibraryIndex::FromJson(text)) {

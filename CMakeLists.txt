@@ -2,8 +2,13 @@ cmake_minimum_required(VERSION 3.21)
 
 project(AimpSubsonicPlugin LANGUAGES CXX RC)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.52)
+  # ponytail: CMake 4.3 still maps C++23 to /std:c++latest on MSVC; drop this once CMake knows /std:c++23
+  set(CMAKE_CXX23_STANDARD_COMPILE_OPTION "/std:c++23")
+  set(CMAKE_CXX23_EXTENSION_COMPILE_OPTION "/std:c++23")
+endif()
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(NOT WIN32)
@@ -56,169 +61,69 @@ endif()
 set(AIMP_SDK_CPP_DIR "${AIMP_SDK_DIR}/Sources/Cpp")
 message(STATUS "Using AIMP SDK: ${AIMP_SDK_DIR}")
 
-add_library(aimp_subsonic SHARED
-  src/AimpPlugin.cpp
-  src/AimpString.cpp
-  src/ComBase.cpp
-  src/Config.cpp
-  src/Diagnostics.cpp
-  src/DllMain.cpp
-  src/LibraryIndex.cpp
-  src/PlaybackTracker.cpp
-  src/PlaylistBridge.cpp
-  src/SimpleJson.cpp
-  src/SubsonicAlbumArtProvider.cpp
-  src/SubsonicClient.cpp
-  src/SubsonicFileInfoProvider.cpp
-  src/SubsonicMusicLibrary.cpp
-  src/SubsonicOptionsFrame.cpp
-  src/Url.cpp
-  src/Version.rc
-  src/Worker.cpp
-  src/i18n.cpp
-)
-
-target_include_directories(aimp_subsonic PRIVATE
-  "${AIMP_SDK_CPP_DIR}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-
-target_compile_definitions(aimp_subsonic PRIVATE
-  WIN32_LEAN_AND_MEAN
-  NOMINMAX
-  UNICODE
-  _UNICODE
-)
-
-target_link_libraries(aimp_subsonic PRIVATE
-  winhttp
-  advapi32
-  crypt32
-  shell32
-  ole32
-  uxtheme
-)
-
-set_target_properties(aimp_subsonic PROPERTIES
-  OUTPUT_NAME "aimp_subsonic"
-)
-
-if(MSVC)
-  # Release ZIPs ship only the plugin DLL, without the Visual C++ Redistributable.
-  set_property(TARGET aimp_subsonic PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  target_compile_options(aimp_subsonic PRIVATE /W4 /permissive- /EHsc /utf-8)
-  target_compile_options(aimp_subsonic PRIVATE /wd4100)
-endif()
-
-add_executable(aimp_subsonic_load_tests EXCLUDE_FROM_ALL tests/PluginLoadTests.cpp)
-target_include_directories(aimp_subsonic_load_tests PRIVATE "${AIMP_SDK_CPP_DIR}")
-
 # Everything that can be exercised without a running AIMP.
 set(_logic_sources
-  src/AimpString.cpp
-  src/ComBase.cpp
-  src/Config.cpp
-  src/Diagnostics.cpp
-  src/LibraryIndex.cpp
-  src/PlaybackTracker.cpp
-  src/PlaylistBridge.cpp
-  src/SimpleJson.cpp
-  src/SubsonicClient.cpp
-  src/Url.cpp
-  src/i18n.cpp
-)
-add_executable(aimp_subsonic_logic_tests EXCLUDE_FROM_ALL tests/LogicTests.cpp src/Worker.cpp ${_logic_sources})
-
-target_include_directories(aimp_subsonic_logic_tests PRIVATE
-  "${AIMP_SDK_CPP_DIR}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  src/Client.cpp
+  src/Common.cpp
+  src/Json.cpp
+  src/Library.cpp
 )
 
-target_compile_definitions(aimp_subsonic_logic_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_link_libraries(aimp_subsonic_logic_tests PRIVATE winhttp advapi32 crypt32 user32 ws2_32)
+# What the plugin and every test program have in common.
+function(aimp_subsonic_settings target)
+  target_include_directories(${target} PRIVATE "${AIMP_SDK_CPP_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_link_libraries(${target} PRIVATE winhttp advapi32 crypt32 shell32 ole32 uxtheme user32 gdi32 ws2_32)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive- /EHsc /utf-8 /wd4100)
+  endif()
+endfunction()
 
-if(MSVC)
-  target_compile_options(aimp_subsonic_logic_tests PRIVATE /W4 /permissive- /EHsc /utf-8 /wd4100)
-endif()
+add_library(aimp_subsonic SHARED
+  ${_logic_sources}
+  src/MusicLibrary.cpp
+  src/Options.cpp
+  src/Plugin.cpp
+  src/Version.rc
+)
+aimp_subsonic_settings(aimp_subsonic)
+# Release ZIPs ship only the plugin DLL, without the Visual C++ Redistributable.
+set_property(TARGET aimp_subsonic PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Test programs: `cmake --build build --config Release --target aimp_subsonic_tests`, then `ctest --test-dir build -C Release`.
+enable_testing()
+add_custom_target(aimp_subsonic_tests)
+add_dependencies(aimp_subsonic_tests aimp_subsonic)
+function(aimp_subsonic_test name)
+  add_executable(aimp_subsonic_${name}_tests EXCLUDE_FROM_ALL ${ARGN})
+  aimp_subsonic_settings(aimp_subsonic_${name}_tests)
+  add_dependencies(aimp_subsonic_tests aimp_subsonic_${name}_tests)
+  add_test(NAME ${name} COMMAND aimp_subsonic_${name}_tests)
+endfunction()
+
+# Loads the DLL the way AIMP does.
+add_executable(aimp_subsonic_load_tests EXCLUDE_FROM_ALL tests/PluginLoadTests.cpp)
+target_include_directories(aimp_subsonic_load_tests PRIVATE "${AIMP_SDK_CPP_DIR}")
+add_dependencies(aimp_subsonic_tests aimp_subsonic_load_tests)
+add_test(NAME load COMMAND aimp_subsonic_load_tests "$<TARGET_FILE:aimp_subsonic>")
+
+# Everything that needs neither AIMP nor a window: index, parsers, client, updater, log redaction.
+aimp_subsonic_test(unit tests/LogicTests.cpp tests/SimpleJsonNavidromeTests.cpp tests/SecurityTests.cpp ${_logic_sources})
 # The options page in a plain window: layout at each scale, load, save, cancel.
-add_executable(aimp_subsonic_options_tests EXCLUDE_FROM_ALL
-  tests/OptionsFrameTests.cpp
-  src/AimpString.cpp
-  src/ComBase.cpp
-  src/Config.cpp
-  src/Diagnostics.cpp
-  src/SimpleJson.cpp
-  src/SubsonicOptionsFrame.cpp
-  src/Url.cpp
-  src/i18n.cpp
-)
-target_include_directories(aimp_subsonic_options_tests PRIVATE "${AIMP_SDK_CPP_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(aimp_subsonic_options_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_link_libraries(aimp_subsonic_options_tests PRIVATE advapi32 crypt32 user32 gdi32 uxtheme)
-if(MSVC)
-  target_compile_options(aimp_subsonic_options_tests PRIVATE /W4 /permissive- /EHsc /utf-8 /wd4100)
-endif()
-
-add_executable(aimp_subsonic_json_tests EXCLUDE_FROM_ALL
-  tests/SimpleJsonNavidromeTests.cpp
-  src/SimpleJson.cpp
-  src/Url.cpp
-)
-
-target_include_directories(aimp_subsonic_json_tests PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-
-target_link_libraries(aimp_subsonic_json_tests PRIVATE
-  advapi32
-)
-
-if(MSVC)
-  target_compile_options(aimp_subsonic_json_tests PRIVATE /W4 /permissive- /EHsc)
-endif()
-
-add_executable(aimp_subsonic_security_tests EXCLUDE_FROM_ALL
-  tests/SecurityTests.cpp
-  src/AimpString.cpp
-  src/ComBase.cpp
-  src/Config.cpp
-  src/Diagnostics.cpp
-  src/SimpleJson.cpp
-  src/Url.cpp
-)
-
-target_include_directories(aimp_subsonic_security_tests PRIVATE
-  "${AIMP_SDK_CPP_DIR}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-
-target_link_libraries(aimp_subsonic_security_tests PRIVATE
-  advapi32
-  crypt32
-  user32
-)
-
-if(MSVC)
-  target_compile_options(aimp_subsonic_security_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
-endif()
+aimp_subsonic_test(options tests/OptionsFrameTests.cpp src/Common.cpp src/Options.cpp)
 
 # Checks for the test programs only; the plugin DLL is never built with a sanitizer.
 option(AIMP_SUBSONIC_SANITIZE "Build the test programs with AddressSanitizer (MSVC, x64)" OFF)
 option(AIMP_SUBSONIC_FUZZ "Add the libFuzzer target aimp_subsonic_fuzz (MSVC, x64)" OFF)
 
-if(AIMP_SUBSONIC_FUZZ AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-  add_executable(aimp_subsonic_fuzz EXCLUDE_FROM_ALL tests/FuzzParsers.cpp ${_logic_sources})
-  target_include_directories(aimp_subsonic_fuzz PRIVATE "${AIMP_SDK_CPP_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
-  target_compile_definitions(aimp_subsonic_fuzz PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-  target_compile_options(aimp_subsonic_fuzz PRIVATE /EHsc /utf-8 /fsanitize=fuzzer)
-  target_link_libraries(aimp_subsonic_fuzz PRIVATE winhttp advapi32 crypt32 user32)
-  set_property(TARGET aimp_subsonic_fuzz PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-endif()
-
 if((AIMP_SUBSONIC_SANITIZE OR AIMP_SUBSONIC_FUZZ) AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-  set(_sanitized aimp_subsonic_logic_tests aimp_subsonic_json_tests aimp_subsonic_security_tests aimp_subsonic_options_tests)
-  if(TARGET aimp_subsonic_fuzz)
+  set(_sanitized aimp_subsonic_unit_tests aimp_subsonic_options_tests)
+  if(AIMP_SUBSONIC_FUZZ)
+    add_executable(aimp_subsonic_fuzz EXCLUDE_FROM_ALL tests/FuzzParsers.cpp ${_logic_sources})
+    aimp_subsonic_settings(aimp_subsonic_fuzz)
+    target_compile_options(aimp_subsonic_fuzz PRIVATE /fsanitize=fuzzer)
+    set_property(TARGET aimp_subsonic_fuzz PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    add_dependencies(aimp_subsonic_tests aimp_subsonic_fuzz)
     list(APPEND _sanitized aimp_subsonic_fuzz)
   endif()
   get_filename_component(_msvc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)

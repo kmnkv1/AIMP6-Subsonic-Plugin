@@ -2,14 +2,12 @@
 #include <string>
 #include <windows.h>
 
-#include "Diagnostics.h"
-
-HMODULE g_moduleHandle = nullptr;
+#include "Common.h"
 
 namespace {
 
 bool Contains(const std::wstring& text, const std::wstring& needle) {
-    return text.find(needle) != std::wstring::npos;
+    return text.contains(needle);
 }
 
 bool Expect(bool condition, const char* message) {
@@ -22,7 +20,8 @@ bool Expect(bool condition, const char* message) {
 
 } // namespace
 
-int main() {
+// Login details never reach the log. Run by LogicTests.cpp.
+int SecurityTests() {
     bool ok = true;
 
     const std::wstring redactedUrl = RedactSensitiveUrl(

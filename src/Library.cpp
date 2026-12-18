@@ -1,16 +1,16 @@
-#include "LibraryIndex.h"
+#include "Library.h"
 
 #include <algorithm>
 #include <fstream>
+#include <ranges>
 #include <sstream>
 #include <unordered_set>
 
 #include <windows.h>
 
-#include "Config.h"
-#include "Diagnostics.h"
-#include "SubsonicClient.h"
-#include "Url.h"
+#include "Aimp.h"
+#include "Client.h"
+#include "Common.h"
 
 namespace {
 
@@ -22,10 +22,6 @@ std::wstring ToLower(std::wstring value) {
             value.data(), static_cast<int>(value.size()), nullptr, nullptr, 0);
     }
     return value;
-}
-
-bool StartsWith(const std::wstring& value, const wchar_t* prefix) {
-    return value.rfind(prefix, 0) == 0;
 }
 
 std::wstring AlbumWithArtist(const AlbumInfo& album) {
@@ -79,12 +75,38 @@ void AppendStringArray(std::string& out, const char* key, const std::vector<std:
     out.append("],");
 }
 
+// The cache is written in order, so a load usually finds nothing to sort: one comparison per item tells.
+template <typename Items, typename Less>
+void SortUnlessSorted(Items& items, Less less) {
+    if (!std::is_sorted(items.begin(), items.end(), less)) {
+        std::sort(items.begin(), items.end(), less);
+    }
+}
+
+std::wstring Counts(const LibraryIndex& index) {
+    return L"Tracks=" + std::to_wstring(index.tracks.size()) + L", Albums=" + std::to_wstring(index.albums.size()) +
+        L", Artists=" + std::to_wstring(index.artists.size()) + L", Playlists=" + std::to_wstring(index.playlists.size());
+}
+
+// Asks for page after page until a short one says that was all.
+template <typename Items, typename FetchPage>
+SubsonicClient::Result<void> FetchAllPages(Items& items, int pageSize, FetchPage fetchPage) {
+    for (int offset = 0;; offset += pageSize) {
+        const auto page = fetchPage(offset);
+        if (!page) {
+            return std::unexpected(page.error());
+        }
+        items.append_range(*page);
+        if (static_cast<int>(page->size()) < pageSize) {
+            return {};
+        }
+    }
+}
+
 template <typename T>
 void RemoveDuplicateIds(std::vector<T>& items) {
     std::unordered_set<std::wstring> seen;
-    items.erase(std::remove_if(items.begin(), items.end(), [&](const T& item) {
-        return item.id.empty() || !seen.insert(item.id).second;
-    }), items.end());
+    std::erase_if(items, [&](const T& item) { return item.id.empty() || !seen.insert(item.id).second; });
 }
 
 } // namespace
@@ -107,18 +129,13 @@ void LibraryIndex::Finalize() {
         }
         for (const auto& track : tracks) {
             if (!track.albumId.empty() && known.insert(track.albumId).second) {
-                AlbumInfo album;
-                album.id = track.albumId;
-                album.name = track.album;
-                album.artist = track.albumArtist.empty() ? track.artist : track.albumArtist;
-                album.artistId = track.artistId;
-                album.coverArt = track.coverArt;
-                album.year = track.year;
-                albums.push_back(std::move(album));
+                albums.push_back({ .id = track.albumId, .name = track.album,
+                    .artist = track.albumArtist.empty() ? track.artist : track.albumArtist,
+                    .artistId = track.artistId, .coverArt = track.coverArt, .year = track.year });
             }
         }
     }
-    std::sort(albums.begin(), albums.end(), [](const AlbumInfo& a, const AlbumInfo& b) {
+    SortUnlessSorted(albums, [](const AlbumInfo& a, const AlbumInfo& b) {
         const int byName = CompareText(a.name, b.name);
         return byName != 0 ? byName < 0 : a.id < b.id;
     });
@@ -134,7 +151,7 @@ void LibraryIndex::Finalize() {
         }
         track.starred = false;
     }
-    std::sort(tracks.begin(), tracks.end(), [this](const TrackInfo& a, const TrackInfo& b) {
+    SortUnlessSorted(tracks, [this](const TrackInfo& a, const TrackInfo& b) {
         if (a.albumId != b.albumId) {
             if (const int byArtist = CompareText(a.albumArtist, b.albumArtist)) {
                 return byArtist < 0;
@@ -183,9 +200,7 @@ void LibraryIndex::Finalize() {
         return CompareText(a, b) < 0;
     });
 
-    starredIds.erase(std::remove_if(starredIds.begin(), starredIds.end(), [this](const std::wstring& id) {
-        return trackById_.find(id) == trackById_.end();
-    }), starredIds.end());
+    std::erase_if(starredIds, [this](const std::wstring& id) { return !trackById_.contains(id); });
     for (const auto& id : starredIds) {
         tracks[trackById_[id]].starred = true;
     }
@@ -199,16 +214,11 @@ void LibraryIndex::Finalize() {
         }
         auto& list = albumsByArtist_[album.artistId];
         if (list.empty()) {
-            ArtistInfo artist;
-            artist.id = album.artistId;
-            artist.name = album.artist;
-            artists.push_back(std::move(artist));
+            artists.push_back({ album.artistId, album.artist });
         }
         list.push_back(i);
     }
-    for (auto& artist : artists) {
-        auto& list = albumsByArtist_[artist.id];
-        artist.albumCount = static_cast<int>(list.size());
+    for (auto& [artistId, list] : albumsByArtist_) {
         std::stable_sort(list.begin(), list.end(), [this](size_t a, size_t b) {
             return albums[a].year < albums[b].year;
         });
@@ -246,18 +256,20 @@ const AlbumInfo* LibraryIndex::FindAlbum(const std::wstring& id) const {
 std::vector<LibraryNode> LibraryIndex::ChildNodes(const std::wstring& parent) const {
     std::vector<LibraryNode> nodes;
     if (parent.empty()) {
-        nodes.push_back({ NodeToken::Artists, {}, NodeImage::Artist, true });
-        nodes.push_back({ NodeToken::Albums, {}, NodeImage::Disk, true });
-        nodes.push_back({ NodeToken::Recent, {}, NodeImage::Calendar, true });
-        nodes.push_back({ NodeToken::Genres, {}, NodeImage::Label, true });
-        nodes.push_back({ NodeToken::Playlists, {}, NodeImage::Folder, true });
-        nodes.push_back({ NodeToken::Starred, {}, NodeImage::Star, false });
-        nodes.push_back({ NodeToken::Tracks, {}, NodeImage::Note, false });
+        nodes = {
+            { NodeToken::Artists, {}, NodeImage::Artist, true },
+            { NodeToken::Albums, {}, NodeImage::Disk, true },
+            { NodeToken::Recent, {}, NodeImage::Calendar, true },
+            { NodeToken::Genres, {}, NodeImage::Label, true },
+            { NodeToken::Playlists, {}, NodeImage::Folder, true },
+            { NodeToken::Starred, {}, NodeImage::Star, false },
+            { NodeToken::Tracks, {}, NodeImage::Note, false },
+        };
     } else if (parent == NodeToken::Artists) {
         for (const auto& artist : artists) {
             nodes.push_back({ NodeToken::ArtistPrefix + artist.id, artist.name, NodeImage::Artist, true });
         }
-    } else if (StartsWith(parent, NodeToken::ArtistPrefix)) {
+    } else if (parent.starts_with(NodeToken::ArtistPrefix)) {
         const auto it = albumsByArtist_.find(parent.substr(wcslen(NodeToken::ArtistPrefix)));
         if (it != albumsByArtist_.end()) {
             for (const size_t i : it->second) {
@@ -310,9 +322,9 @@ std::vector<const TrackInfo*> LibraryIndex::NodeTracks(const std::wstring& node)
         for (const auto& track : tracks) {
             result.push_back(&track);
         }
-    } else if (StartsWith(node, NodeToken::AlbumPrefix)) {
+    } else if (node.starts_with(NodeToken::AlbumPrefix)) {
         addAlbum(node.substr(wcslen(NodeToken::AlbumPrefix)));
-    } else if (StartsWith(node, NodeToken::ArtistPrefix)) {
+    } else if (node.starts_with(NodeToken::ArtistPrefix)) {
         const auto it = albumsByArtist_.find(node.substr(wcslen(NodeToken::ArtistPrefix)));
         if (it != albumsByArtist_.end()) {
             for (const size_t i : it->second) {
@@ -323,7 +335,7 @@ std::vector<const TrackInfo*> LibraryIndex::NodeTracks(const std::wstring& node)
         for (const size_t i : recentAlbums_) {
             addAlbum(albums[i].id);
         }
-    } else if (StartsWith(node, NodeToken::GenrePrefix)) {
+    } else if (node.starts_with(NodeToken::GenrePrefix)) {
         const std::wstring genre = node.substr(wcslen(NodeToken::GenrePrefix));
         for (const auto& track : tracks) {
             if (track.genre == genre) {
@@ -334,7 +346,7 @@ std::vector<const TrackInfo*> LibraryIndex::NodeTracks(const std::wstring& node)
         for (const auto& playlist : playlists) {
             addIds(playlist.songIds);
         }
-    } else if (StartsWith(node, NodeToken::PlaylistPrefix)) {
+    } else if (node.starts_with(NodeToken::PlaylistPrefix)) {
         const std::wstring id = node.substr(wcslen(NodeToken::PlaylistPrefix));
         for (const auto& playlist : playlists) {
             if (playlist.id == id) {
@@ -356,12 +368,12 @@ std::vector<const TrackInfo*> LibraryIndex::Search(std::vector<const TrackInfo*>
     if (words.empty()) {
         return list;
     }
-    list.erase(std::remove_if(list.begin(), list.end(), [&](const TrackInfo* track) {
+    std::erase_if(list, [&](const TrackInfo* track) {
         const std::wstring& haystack = searchKeys_[static_cast<size_t>(track - tracks.data())];
         return !std::all_of(words.begin(), words.end(), [&](const std::wstring& word) {
-            return haystack.find(word) != std::wstring::npos;
+            return haystack.contains(word);
         });
-    }), list.end());
+    });
     return list;
 }
 
@@ -432,27 +444,21 @@ std::shared_ptr<LibraryIndex> LibraryIndex::FromJson(const std::string& json) {
     auto index = std::make_shared<LibraryIndex>();
     index->lastScan = Utf8ToWideString(JsonGetString(json, "lastScan").value_or(""));
     index->serverTrackCount = JsonGetInt(json, "serverTrackCount").value_or(0);
-    for (const auto& id : JsonGetStringArray(json, "starredTrackIds")) {
-        index->starredIds.push_back(Utf8ToWideString(id));
-    }
+    index->starredIds = JsonGetStringArray(json, "starredTrackIds") | std::views::transform(Utf8ToWideString) |
+        std::ranges::to<std::vector>();
     index->tracks = ParseTrackArray(json, "cachedTrack");
-    index->playlists = ParsePlaylistsForKey(json, "cachedPlaylist");
+    index->playlists = ParsePlaylists(json, "cachedPlaylist");
     index->albums = ParseAlbums(json, "cachedAlbum");
 
     if (JsonGetInt(json, "version").value_or(1) < 2) {
         // The 1.0.0 cache kept every track it had ever seen; "allTrackIds" is the real library.
-        std::unordered_set<std::wstring> keep;
-        for (const auto& id : JsonGetStringArray(json, "allTrackIds")) {
-            keep.insert(Utf8ToWideString(id));
-        }
+        auto keep = JsonGetStringArray(json, "allTrackIds") | std::views::transform(Utf8ToWideString) |
+            std::ranges::to<std::unordered_set>();
         for (const auto& playlist : index->playlists) {
-            keep.insert(playlist.songIds.begin(), playlist.songIds.end());
+            keep.insert_range(playlist.songIds);
         }
         if (!keep.empty()) {
-            auto& tracks = index->tracks;
-            tracks.erase(std::remove_if(tracks.begin(), tracks.end(), [&](const TrackInfo& track) {
-                return keep.find(track.id) == keep.end();
-            }), tracks.end());
+            std::erase_if(index->tracks, [&](const TrackInfo& track) { return !keep.contains(track.id); });
         }
     }
     index->Finalize();
@@ -461,9 +467,9 @@ std::shared_ptr<LibraryIndex> LibraryIndex::FromJson(const std::string& json) {
 
 std::shared_ptr<LibraryIndex> FetchLibraryIndex(const SubsonicClient& client, const LibraryIndex* previous,
     bool forceFull, std::wstring* error) {
-    auto fail = [&](const wchar_t* what) {
+    auto fail = [&](const wchar_t* what, const std::wstring& why) {
         if (error) {
-            *error = client.LastError();
+            *error = why;
         }
         LogInfo(std::wstring(L"Library refresh failed: ") + what);
         return nullptr;
@@ -485,71 +491,50 @@ std::shared_ptr<LibraryIndex> FetchLibraryIndex(const SubsonicClient& client, co
         index->tracks = previous->tracks;
         index->albums = previous->albums;
     } else {
-        for (int offset = 0;; offset += pageSize) {
-            const auto page = client.GetAlbumList2(L"alphabeticalByArtist", pageSize, offset);
-            if (!page) {
-                return fail(L"could not load the album list");
-            }
-            index->albums.insert(index->albums.end(), page->begin(), page->end());
-            if (static_cast<int>(page->size()) < pageSize) {
-                break;
-            }
+        if (const auto loaded = FetchAllPages(index->albums, pageSize, [&](int offset) {
+                return client.GetAlbumList2(L"alphabeticalByArtist", pageSize, offset); }); !loaded) {
+            return fail(L"could not load the album list", loaded.error());
         }
         // An empty search returns the whole library on Navidrome and other
         // OpenSubsonic servers: a few requests instead of one per album.
-        for (int offset = 0;; offset += pageSize) {
-            const auto page = client.SearchSongs(L"", pageSize, offset);
-            if (!page) {
-                return fail(L"could not load the track list");
-            }
-            index->tracks.insert(index->tracks.end(), page->begin(), page->end());
-            if (static_cast<int>(page->size()) < pageSize) {
-                break;
-            }
+        if (const auto loaded = FetchAllPages(index->tracks, pageSize, [&](int offset) {
+                return client.SearchSongs(L"", pageSize, offset); }); !loaded) {
+            return fail(L"could not load the track list", loaded.error());
         }
         if (index->tracks.empty()) {
             for (const auto& album : index->albums) {
                 const auto tracks = client.GetAlbumTracks(album.id);
                 if (!tracks) {
-                    return fail(L"could not load album tracks");
+                    return fail(L"could not load album tracks", tracks.error());
                 }
-                index->tracks.insert(index->tracks.end(), tracks->begin(), tracks->end());
+                index->tracks.append_range(*tracks);
             }
         }
     }
 
     auto playlists = client.GetPlaylists();
     if (!playlists) {
-        return fail(L"could not load playlists");
+        return fail(L"could not load playlists", playlists.error());
     }
     for (auto& playlist : *playlists) {
         const auto tracks = client.GetPlaylistTracks(playlist.id);
         if (!tracks) {
-            return fail(L"could not load a playlist");
+            return fail(L"could not load a playlist", tracks.error());
         }
-        playlist.songIds.clear();
-        for (const auto& track : *tracks) {
-            playlist.songIds.push_back(track.id);
-        }
+        playlist.songIds = *tracks | std::views::transform(&TrackInfo::id) | std::ranges::to<std::vector>();
         // Finalize() drops duplicates, so this only adds tracks the library list lacks.
-        index->tracks.insert(index->tracks.end(), tracks->begin(), tracks->end());
+        index->tracks.append_range(*tracks);
     }
     index->playlists = std::move(*playlists);
 
     const auto starred = client.GetStarredSongs();
     if (!starred) {
-        return fail(L"could not load favorites");
+        return fail(L"could not load favorites", starred.error());
     }
-    for (const auto& track : *starred) {
-        index->starredIds.push_back(track.id);
-    }
+    index->starredIds = *starred | std::views::transform(&TrackInfo::id) | std::ranges::to<std::vector>();
 
     index->Finalize();
-    LogInfo(L"Library refresh done. Full=" + std::to_wstring(unchanged ? 0 : 1) +
-        L", Tracks=" + std::to_wstring(index->tracks.size()) +
-        L", Albums=" + std::to_wstring(index->albums.size()) +
-        L", Artists=" + std::to_wstring(index->artists.size()) +
-        L", Playlists=" + std::to_wstring(index->playlists.size()) +
+    LogInfo(L"Library refresh done. Full=" + std::to_wstring(unchanged ? 0 : 1) + L", " + Counts(*index) +
         L", Starred=" + std::to_wstring(index->starredIds.size()));
     return index;
 }
@@ -561,54 +546,217 @@ LibraryIndexPtr LibraryStore::Get() const {
 
 void LibraryStore::Load(const std::wstring& cacheKey) {
     const auto path = DataDirectory() / L"cache" / L"metadata" / (cacheKey + L".json");
-    std::shared_ptr<LibraryIndex> index;
-    std::ifstream file(path, std::ios::binary);
-    if (file) {
-        std::ostringstream buffer;
-        buffer << file.rdbuf();
-        index = LibraryIndex::FromJson(buffer.str());
-    } else {
-        index = std::make_shared<LibraryIndex>();
-    }
-    LogInfo(L"Library cache loaded. Tracks=" + std::to_wstring(index->tracks.size()) +
-        L", Albums=" + std::to_wstring(index->albums.size()) +
-        L", Artists=" + std::to_wstring(index->artists.size()) +
-        L", Playlists=" + std::to_wstring(index->playlists.size()));
+    auto index = LibraryIndex::FromJson(ReadFile(path)); // no file, no tracks
+    LogInfo(L"Library cache loaded. " + Counts(*index));
     std::lock_guard lock(mutex_);
     path_ = path;
     cacheKey_ = cacheKey;
     index_ = std::move(index);
-    json_.clear();
 }
 
 bool LibraryStore::Publish(std::shared_ptr<LibraryIndex> index, const std::wstring& cacheKey) {
-    std::string json = index->ToJson();
-    std::lock_guard lock(mutex_);
-    if (cacheKey != cacheKey_) {
+    LibraryIndexPtr current;
+    std::filesystem::path path;
+    {
+        std::lock_guard lock(mutex_);
+        if (cacheKey != cacheKey_) {
+            return false;
+        }
+        current = index_;
+        path = path_;
+    }
+    // Compared and saved outside the lock, so nobody who reads the index waits for the disk.
+    const std::string json = index->ToJson();
+    if (json == current->ToJson()) {
         return false;
     }
-    if (json_.empty()) {
-        json_ = index_->ToJson();
-    }
-    if (json == json_) {
-        return false;
-    }
-    if (!path_.empty()) {
+    if (!path.empty()) {
         std::error_code ec;
-        std::filesystem::create_directories(path_.parent_path(), ec);
-        std::filesystem::path temp = path_;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        std::filesystem::path temp = path;
         temp += L".tmp";
         std::ofstream file(temp, std::ios::binary | std::ios::trunc);
         file.write(json.data(), static_cast<std::streamsize>(json.size()));
         file.close();
         if (file) {
-            std::filesystem::rename(temp, path_, ec);
+            std::filesystem::rename(temp, path, ec);
         }
         if (!file || ec) {
-            LogInfo(L"Library cache could not be saved to " + path_.wstring());
+            LogInfo(L"Library cache could not be saved to " + path.wstring());
         }
     }
-    json_ = std::move(json);
+    std::lock_guard lock(mutex_);
+    if (cacheKey != cacheKey_) {
+        return false;
+    }
     index_ = std::move(index);
     return true;
 }
+
+namespace {
+
+// A job that throws is logged and dropped; the worker goes on with the next one.
+void RunGuarded(const std::function<void()>& job) noexcept {
+    try {
+        job();
+    } catch (...) {
+        LogCurrentException("worker job");
+    }
+}
+
+} // namespace
+
+void Worker::Start(std::function<void()> tick, std::chrono::seconds interval) {
+    tick_ = std::move(tick);
+    interval_ = interval;
+    thread_ = std::thread([this] { Run(); });
+}
+
+void Worker::Post(std::function<void()> job) {
+    {
+        std::lock_guard lock(mutex_);
+        if (stopping_) {
+            return;
+        }
+        jobs_.push_back(std::move(job));
+    }
+    wake_.notify_one();
+}
+
+void Worker::Stop() {
+    {
+        std::lock_guard lock(mutex_);
+        stopping_ = true;
+        jobs_.clear();
+    }
+    wake_.notify_one();
+    if (thread_.joinable()) {
+        thread_.join();
+    }
+}
+
+void Worker::Run() {
+    std::unique_lock lock(mutex_);
+    while (!stopping_) {
+        if (jobs_.empty()) {
+            const bool woken = wake_.wait_for(lock, interval_, [this] { return stopping_ || !jobs_.empty(); });
+            if (!woken && tick_) {
+                lock.unlock();
+                RunGuarded(tick_);
+                lock.lock();
+            }
+            continue;
+        }
+        auto job = std::move(jobs_.front());
+        jobs_.pop_front();
+        lock.unlock();
+        RunGuarded(job);
+        lock.lock();
+    }
+}
+
+void PlaybackTracker::OnTrackStarted(const std::wstring& songId, double durationSeconds, double positionSeconds) {
+    if (songId == songId_) {
+        // AIMP reports the same track more than once (stream start, then file info).
+        if (durationSeconds > 0.0) {
+            durationSeconds_ = durationSeconds;
+        }
+        return;
+    }
+    songId_ = songId;
+    durationSeconds_ = durationSeconds;
+    lastPosition_ = positionSeconds;
+    listenedSeconds_ = 0.0;
+    submitted_ = false;
+    if (!songId_.empty() && sender_) {
+        sender_(songId_, false);
+    }
+}
+
+void PlaybackTracker::OnPosition(double positionSeconds, double durationSeconds) {
+    if (songId_.empty() || submitted_) {
+        return;
+    }
+    if (durationSeconds > 0.0) {
+        durationSeconds_ = durationSeconds;
+    }
+    // Position updates arrive about once a second; a bigger jump is a seek, not listening.
+    const double step = positionSeconds - lastPosition_;
+    lastPosition_ = positionSeconds;
+    if (step > 0.0 && step <= 3.0) {
+        listenedSeconds_ += step;
+    }
+    if (listenedSeconds_ >= Threshold(durationSeconds_)) {
+        submitted_ = true;
+        if (sender_) {
+            sender_(songId_, true);
+        }
+    }
+}
+
+void PlaybackTracker::OnTrackEnded() {
+    songId_.clear();
+}
+
+double PlaybackTracker::Threshold(double durationSeconds) {
+    return durationSeconds > 0.0 ? std::min(240.0, durationSeconds / 2.0) : 240.0;
+}
+
+namespace PlaylistBridge {
+
+std::wstring ExtractSubsonicSongId(const std::wstring& uri) {
+    const size_t stream = uri.find(L"/rest/stream");
+    if (stream == std::wstring::npos) {
+        return {};
+    }
+    // The id is its own query parameter: "?id=" or "&id=".
+    size_t pos = uri.find(L'?', stream);
+    while (pos != std::wstring::npos && pos + 1 < uri.size()) {
+        if (uri.compare(pos + 1, 3, L"id=") == 0) {
+            const size_t start = pos + 4;
+            const size_t end = uri.find(L'&', start);
+            return UrlDecode(uri.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start));
+        }
+        pos = uri.find(L'&', pos + 1);
+    }
+    return {};
+}
+
+std::wstring ExtractSubsonicSongId(IAIMPFileInfo* info) {
+    return ExtractSubsonicSongId(PropertyString(info, AIMP_FILEINFO_PROPID_FILENAME));
+}
+
+HRESULT SetFileInfo(IAIMPCore* core, IAIMPFileInfo* info, const std::wstring& uri, const TrackInfo& track) {
+    if (!info) {
+        return E_POINTER;
+    }
+    const auto number = [](int value) { return value > 0 ? std::to_wstring(value) : std::wstring(); };
+    const std::pair<int, std::wstring> texts[] = {
+        { AIMP_FILEINFO_PROPID_FILENAME, uri },
+        { AIMP_FILEINFO_PROPID_TITLE, track.title },
+        { AIMP_FILEINFO_PROPID_ARTIST, track.artist },
+        { AIMP_FILEINFO_PROPID_ALBUM, track.album },
+        { AIMP_FILEINFO_PROPID_ALBUMARTIST, track.albumArtist },
+        { AIMP_FILEINFO_PROPID_GENRE, track.genre },
+        { AIMP_FILEINFO_PROPID_DATE, number(track.year) },
+        { AIMP_FILEINFO_PROPID_TRACKNUMBER, number(track.trackNumber) },
+        { AIMP_FILEINFO_PROPID_DISKNUMBER, number(track.discNumber) },
+    };
+    for (const auto& [id, text] : texts) {
+        if (!text.empty()) {
+            SetPropertyString(core, info, id, text);
+        }
+    }
+    if (track.durationSeconds > 0) {
+        info->SetValueAsFloat(AIMP_FILEINFO_PROPID_DURATION, track.durationSeconds);
+    }
+    if (track.size > 0) {
+        info->SetValueAsInt64(AIMP_FILEINFO_PROPID_FILESIZE, track.size);
+    }
+    if (track.bitRate > 0) {
+        info->SetValueAsInt32(AIMP_FILEINFO_PROPID_BITRATE, track.bitRate);
+    }
+    return S_OK;
+}
+
+} // namespace PlaylistBridge

@@ -42,18 +42,10 @@ jobs:
         run: cmake -S . -B build -A ${{ matrix.platform }}
 
       - name: Build plugin and tests
-        run: cmake --build build --config Release --target aimp_subsonic aimp_subsonic_load_tests aimp_subsonic_logic_tests aimp_subsonic_security_tests aimp_subsonic_json_tests aimp_subsonic_options_tests
+        run: cmake --build build --config Release --target aimp_subsonic_tests
 
       - name: Run tests
-        shell: pwsh
-        run: |
-          $plugin = (Resolve-Path .\build\Release\aimp_subsonic.dll).Path
-          & .\build\Release\aimp_subsonic_load_tests.exe $plugin
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($test in @('logic', 'security', 'json', 'options')) {
-            & ".\build\Release\aimp_subsonic_${test}_tests.exe"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Stage artifact
         shell: pwsh
@@ -87,15 +79,10 @@ jobs:
         run: cmake -S . -B build -A x64 -DAIMP_SUBSONIC_SANITIZE=ON -DAIMP_SUBSONIC_FUZZ=ON
 
       - name: Build tests and fuzzer
-        run: cmake --build build --config Release --target aimp_subsonic_logic_tests aimp_subsonic_security_tests aimp_subsonic_json_tests aimp_subsonic_options_tests aimp_subsonic_fuzz
+        run: cmake --build build --config Release --target aimp_subsonic_tests
 
       - name: Run tests under AddressSanitizer
-        shell: pwsh
-        run: |
-          foreach ($test in @('logic', 'security', 'json', 'options')) {
-            & ".\build\Release\aimp_subsonic_${test}_tests.exe"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Fuzz the parsers for a minute
         shell: pwsh
@@ -131,5 +118,12 @@ jobs:
           for arch in x64 x86; do
             (cd "artifacts/aimp_subsonic-$arch" && zip -r "../../aimp_subsonic-${GITHUB_REF_NAME}-$arch.zip" aimp_subsonic)
           done
-          gh release create "$GITHUB_REF_NAME" aimp_subsonic-"${GITHUB_REF_NAME}"-x64.zip aimp_subsonic-"${GITHUB_REF_NAME}"-x86.zip \
+          # AIMP's add-on package, installed by opening it: a zip of a folder named after the plugin,
+          # with the 32-bit DLL in the folder and the 64-bit one in x64 (see "AIMP Addon Package" in the SDK).
+          mkdir -p pack/aimp_subsonic/x64
+          cp artifacts/aimp_subsonic-x86/aimp_subsonic/aimp_subsonic.dll pack/aimp_subsonic/
+          cp artifacts/aimp_subsonic-x64/aimp_subsonic/aimp_subsonic.dll pack/aimp_subsonic/x64/
+          (cd pack && zip -r -D "../aimp_subsonic-${GITHUB_REF_NAME}.aimppack" aimp_subsonic) # -D: files only, no folder entries
+          gh release create "$GITHUB_REF_NAME" aimp_subsonic-"${GITHUB_REF_NAME}".aimppack \
+            aimp_subsonic-"${GITHUB_REF_NAME}"-x64.zip aimp_subsonic-"${GITHUB_REF_NAME}"-x86.zip \
             --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "$GITHUB_REF_NAME"

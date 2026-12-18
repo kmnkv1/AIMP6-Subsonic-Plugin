@@ -1,14 +1,13 @@
-#include "SubsonicMusicLibrary.h"
-
-#include "PlaylistBridge.h"
-
 #include <algorithm>
 #include <cwchar>
-#include <oleauto.h>
-#include <unordered_map>
+#include <unordered_set>
 
-#include "Diagnostics.h"
-#include "i18n.h"
+#include <windows.h>
+#include <oleauto.h>
+
+#include "Common.h"
+#include "Library.h"
+#include "Plugin.h"
 
 using L10n::Tr;
 
@@ -79,16 +78,10 @@ std::wstring Upper(std::wstring value) {
 // "2026-09-23T06:03:10.2125Z" -> OLE automation date (the same as Delphi's TDateTime).
 double IsoToOleDate(const std::wstring& iso) {
     SYSTEMTIME time{};
-    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-    if (swscanf_s(iso.c_str(), L"%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &second) < 3) {
+    if (swscanf_s(iso.c_str(), L"%hu-%hu-%huT%hu:%hu:%hu", &time.wYear, &time.wMonth, &time.wDay,
+        &time.wHour, &time.wMinute, &time.wSecond) < 3) {
         return 0.0;
     }
-    time.wYear = static_cast<WORD>(year);
-    time.wMonth = static_cast<WORD>(month);
-    time.wDay = static_cast<WORD>(day);
-    time.wHour = static_cast<WORD>(hour);
-    time.wMinute = static_cast<WORD>(minute);
-    time.wSecond = static_cast<WORD>(second);
     SYSTEMTIME local{};
     if (SystemTimeToTzSpecificLocalTime(nullptr, &time, &local)) {
         time = local;
@@ -97,27 +90,43 @@ double IsoToOleDate(const std::wstring& iso) {
     return SystemTimeToVariantTime(&time, &result) ? result : 0.0;
 }
 
+// A VARIANT that is cleared when it goes out of scope.
+struct Variant : VARIANT {
+    Variant() { VariantInit(this); }
+    explicit Variant(const std::wstring& text) : Variant() {
+        vt = VT_BSTR;
+        bstrVal = SysAllocString(text.c_str());
+    }
+    ~Variant() { VariantClear(this); }
+    Variant(const Variant&) = delete;
+    Variant& operator=(const Variant&) = delete;
+};
+static_assert(sizeof(Variant) == sizeof(VARIANT)); // an array of them is an array of VARIANT
+
+// The rows of every selection are stepped through alike; a selection is never empty.
+BOOL NextRowOf(size_t& row, size_t count) {
+    if (row + 1 >= count) {
+        return FALSE;
+    }
+    ++row;
+    return TRUE;
+}
+
 std::wstring VariantToWString(const VARIANT& value) {
     if (value.vt == VT_BSTR && value.bstrVal) {
         return std::wstring(value.bstrVal, SysStringLen(value.bstrVal));
     }
     if ((value.vt == VT_UNKNOWN || value.vt == VT_DISPATCH) && value.punkVal) {
-        IAIMPString* str = nullptr;
-        if (SUCCEEDED(value.punkVal->QueryInterface(IID_IAIMPString, reinterpret_cast<void**>(&str))) && str) {
-            std::wstring result = FromAimpString(str);
-            str->Release();
-            return result;
+        if (const auto text = As<IAIMPString>(value.punkVal, IID_IAIMPString)) {
+            return FromAimpString(text.Get());
         }
     }
-    VARIANT text;
-    VariantInit(&text);
-    std::wstring result;
+    Variant text;
     if (value.vt != VT_EMPTY && value.vt != VT_NULL &&
         SUCCEEDED(VariantChangeType(&text, &value, 0, VT_BSTR)) && text.bstrVal) {
-        result.assign(text.bstrVal, SysStringLen(text.bstrVal));
+        return std::wstring(text.bstrVal, SysStringLen(text.bstrVal));
     }
-    VariantClear(&text);
-    return result;
+    return {};
 }
 
 // GetValueAsVariant fills a VARIANT in place. The 5.40 C++ header declared it as
@@ -125,24 +134,8 @@ std::wstring VariantToWString(const VARIANT& value) {
 // and AIMP 6, which returns an empty BSTR for an unset search string, made 1.0.0
 // fault inside every GetData call. The 6.00 header declares it correctly.
 std::wstring ReadVariantProperty(IAIMPPropertyList2* list, int propertyId) {
-    VARIANT value;
-    VariantInit(&value);
-    std::wstring result;
-    if (list && SUCCEEDED(list->GetValueAsVariant(propertyId, &value))) {
-        result = VariantToWString(value);
-    }
-    VariantClear(&value);
-    return result;
-}
-
-std::wstring ReadStringProperty(IAIMPPropertyList* list, int propertyId) {
-    IAIMPString* value = nullptr;
-    std::wstring result;
-    if (list && SUCCEEDED(list->GetValueAsObject(propertyId, IID_IAIMPString, reinterpret_cast<void**>(&value))) && value) {
-        result = FromAimpString(value);
-        value->Release();
-    }
-    return result;
+    Variant value;
+    return list && SUCCEEDED(list->GetValueAsVariant(propertyId, &value)) ? VariantToWString(value) : std::wstring();
 }
 
 const wchar_t* OperationName(int operation) {
@@ -174,46 +167,36 @@ void CollectConditions(IAIMPMLDataFilterGroup* group, Query& query) {
     }
     const int count = group->GetChildCount();
     for (int i = 0; i < count; ++i) {
-        IAIMPMLDataFilterGroup* child = nullptr;
-        if (SUCCEEDED(group->GetChild(i, IID_IAIMPMLDataFilterGroup, reinterpret_cast<void**>(&child))) && child) {
-            CollectConditions(child, query);
-            child->Release();
+        ComPtr<IAIMPMLDataFilterGroup> child;
+        if (SUCCEEDED(group->GetChild(i, IID_IAIMPMLDataFilterGroup, &child)) && child) {
+            CollectConditions(child.Get(), query);
             continue;
         }
 
         FieldCondition condition;
-        IAIMPMLDataField* field = nullptr;
-        IAIMPMLDataFieldFilter* fieldFilter = nullptr;
-        IAIMPMLDataFieldFilterByArray* arrayFilter = nullptr;
-        if (SUCCEEDED(group->GetChild(i, IID_IAIMPMLDataFieldFilter, reinterpret_cast<void**>(&fieldFilter))) && fieldFilter) {
-            fieldFilter->GetValueAsObject(AIMPML_FIELDFILTER_FIELD, IID_IAIMPMLDataField, reinterpret_cast<void**>(&field));
+        ComPtr<IAIMPMLDataField> field;
+        ComPtr<IAIMPMLDataFieldFilter> fieldFilter;
+        ComPtr<IAIMPMLDataFieldFilterByArray> arrayFilter;
+        if (SUCCEEDED(group->GetChild(i, IID_IAIMPMLDataFieldFilter, &fieldFilter)) && fieldFilter) {
+            fieldFilter->GetValueAsObject(AIMPML_FIELDFILTER_FIELD, IID_IAIMPMLDataField, &field);
             fieldFilter->GetValueAsInt32(AIMPML_FIELDFILTER_OPERATION, &condition.operation);
-            condition.value1 = ReadVariantProperty(fieldFilter, AIMPML_FIELDFILTER_VALUE1);
-            condition.value2 = ReadVariantProperty(fieldFilter, AIMPML_FIELDFILTER_VALUE2);
-            fieldFilter->Release();
-        } else if (SUCCEEDED(group->GetChild(i, IID_IAIMPMLDataFieldFilterByArray, reinterpret_cast<void**>(&arrayFilter))) && arrayFilter) {
-            arrayFilter->GetValueAsObject(AIMPML_FIELDFILTERBYARRAY_FIELD, IID_IAIMPMLDataField, reinterpret_cast<void**>(&field));
-            VARIANT values[256];
+            condition.value1 = ReadVariantProperty(fieldFilter.Get(), AIMPML_FIELDFILTER_VALUE1);
+            condition.value2 = ReadVariantProperty(fieldFilter.Get(), AIMPML_FIELDFILTER_VALUE2);
+        } else if (SUCCEEDED(group->GetChild(i, IID_IAIMPMLDataFieldFilterByArray, &arrayFilter)) && arrayFilter) {
+            arrayFilter->GetValueAsObject(AIMPML_FIELDFILTERBYARRAY_FIELD, IID_IAIMPMLDataField, &field);
+            Variant values[256];
             int valueCount = static_cast<int>(std::size(values));
-            for (auto& value : values) {
-                VariantInit(&value);
-            }
             if (SUCCEEDED(arrayFilter->GetData(values, &valueCount))) {
                 for (int v = 0; v < valueCount && v < static_cast<int>(std::size(values)); ++v) {
                     condition.anyOf.push_back(VariantToWString(values[v]));
                 }
             }
-            for (auto& value : values) {
-                VariantClear(&value);
-            }
             condition.operation = -1;
-            arrayFilter->Release();
         } else {
             continue;
         }
-        condition.fieldName = ReadStringProperty(field, AIMPML_FIELD_PROPID_NAME);
+        condition.fieldName = PropertyString(field.Get(), AIMPML_FIELD_PROPID_NAME);
         condition.field = FieldByName(condition.fieldName);
-        SafeRelease(field);
 
         if (condition.field == Field::Node) {
             query.node = condition.value1;
@@ -300,27 +283,13 @@ const wchar_t* RootCaption(const std::wstring& token) {
 }
 
 // Table rows. Keeps the index snapshot alive for as long as AIMP reads from it.
-class TrackSelection final : public IAIMPMLDataProviderSelection, public ComBase {
+class TrackSelection final : public ComObject<IAIMPMLDataProviderSelection> {
 public:
     TrackSelection(LibraryIndexPtr index, std::shared_ptr<SubsonicClient> client,
         std::vector<Field> fields, std::vector<const TrackInfo*> rows)
-        : index_(std::move(index)), client_(std::move(client)), fields_(std::move(fields)), rows_(std::move(rows)) {
+        : ComObject(IID_IAIMPMLDataProviderSelection), index_(std::move(index)), client_(std::move(client)),
+          fields_(std::move(fields)), rows_(std::move(rows)) {
     }
-
-    HRESULT WINAPI QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) {
-            return E_POINTER;
-        }
-        if (riid == IID_IUnknown || riid == IID_IAIMPMLDataProviderSelection) {
-            *ppvObject = static_cast<IAIMPMLDataProviderSelection*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppvObject = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG WINAPI AddRef() override { return AddRefImpl(); }
-    ULONG WINAPI Release() override { return ReleaseImpl(); }
 
     DOUBLE WINAPI GetValueAsFloat(int FieldIndex) override try {
         switch (FieldAt(FieldIndex)) {
@@ -381,13 +350,7 @@ public:
         return buffer_.data();
     }
 
-    BOOL WINAPI NextRow() override {
-        if (row_ + 1 >= rows_.size()) {
-            return FALSE;
-        }
-        ++row_;
-        return TRUE;
-    }
+    BOOL WINAPI NextRow() override { return NextRowOf(row_, rows_.size()); }
 
 private:
     const TrackInfo& Row() const { return *rows_[row_]; }
@@ -404,24 +367,10 @@ private:
 };
 
 // Distinct values of one field, for AIMP's column filter drop-downs.
-class ValueSelection final : public IAIMPMLDataProviderSelection, public ComBase {
+class ValueSelection final : public ComObject<IAIMPMLDataProviderSelection> {
 public:
-    explicit ValueSelection(std::vector<std::wstring> values) : values_(std::move(values)) {}
-
-    HRESULT WINAPI QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) {
-            return E_POINTER;
-        }
-        if (riid == IID_IUnknown || riid == IID_IAIMPMLDataProviderSelection) {
-            *ppvObject = static_cast<IAIMPMLDataProviderSelection*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppvObject = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG WINAPI AddRef() override { return AddRefImpl(); }
-    ULONG WINAPI Release() override { return ReleaseImpl(); }
+    explicit ValueSelection(std::vector<std::wstring> values)
+        : ComObject(IID_IAIMPMLDataProviderSelection), values_(std::move(values)) {}
 
     DOUBLE WINAPI GetValueAsFloat(int) override { return _wtof(values_[row_].c_str()); }
     int WINAPI GetValueAsInt32(int) override { return _wtoi(values_[row_].c_str()); }
@@ -432,44 +381,24 @@ public:
         }
         return values_[row_].data();
     }
-    BOOL WINAPI NextRow() override {
-        if (row_ + 1 >= values_.size()) {
-            return FALSE;
-        }
-        ++row_;
-        return TRUE;
-    }
+    BOOL WINAPI NextRow() override { return NextRowOf(row_, values_.size()); }
 
 private:
     std::vector<std::wstring> values_; // never empty
     size_t row_{0};
 };
 
-class TreeSelection final : public IAIMPMLGroupingTreeDataProviderSelection, public ComBase {
+class TreeSelection final : public ComObject<IAIMPMLGroupingTreeDataProviderSelection> {
 public:
-    TreeSelection(IAIMPCore* core, std::vector<LibraryNode> nodes) : core_(core), nodes_(std::move(nodes)) {}
-
-    HRESULT WINAPI QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) {
-            return E_POINTER;
-        }
-        if (riid == IID_IUnknown || riid == IID_IAIMPMLGroupingTreeDataProviderSelection) {
-            *ppvObject = static_cast<IAIMPMLGroupingTreeDataProviderSelection*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppvObject = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG WINAPI AddRef() override { return AddRefImpl(); }
-    ULONG WINAPI Release() override { return ReleaseImpl(); }
+    TreeSelection(IAIMPCore* core, std::vector<LibraryNode> nodes)
+        : ComObject(IID_IAIMPMLGroupingTreeDataProviderSelection), core_(core), nodes_(std::move(nodes)) {}
 
     HRESULT WINAPI GetDisplayValue(IAIMPString** S) override try {
         if (!S) {
             return E_POINTER;
         }
         const LibraryNode& node = nodes_[row_];
-        *S = MakeAimpString(core_.get(), node.caption.empty() ? RootCaption(node.token) : node.caption);
+        *S = MakeAimpString(core_.Get(), node.caption.empty() ? RootCaption(node.token) : node.caption).Detach();
         return *S ? S_OK : E_FAIL;
     } catch (...) {
         LogCurrentException("TreeSelection::GetDisplayValue");
@@ -494,7 +423,7 @@ public:
         if (!FieldName || !Value) {
             return E_POINTER;
         }
-        *FieldName = MakeAimpString(core_.get(), kFieldNode);
+        *FieldName = MakeAimpString(core_.Get(), kFieldNode).Detach();
         VariantInit(Value);
         Value->vt = VT_BSTR;
         Value->bstrVal = SysAllocString(nodes_[row_].token.c_str());
@@ -504,46 +433,26 @@ public:
         return E_FAIL;
     }
 
-    BOOL WINAPI NextRow() override {
-        if (row_ + 1 >= nodes_.size()) {
-            return FALSE;
-        }
-        ++row_;
-        return TRUE;
-    }
+    BOOL WINAPI NextRow() override { return NextRowOf(row_, nodes_.size()); }
 
 private:
-    AimpCoreRef core_;
+    ComPtr<IAIMPCore> core_;
     std::vector<LibraryNode> nodes_; // never empty
     size_t row_{0};
 };
 
 // The deepest selected node: AIMP lists the selection from the node up to the root.
 std::wstring SelectedNode(IAIMPMLGroupingTreeSelection* selection) {
-    std::wstring node;
-    if (selection && selection->GetCount() > 0) {
-        IAIMPString* fieldName = nullptr;
-        VARIANT value;
-        VariantInit(&value);
-        if (SUCCEEDED(selection->GetValue(0, &fieldName, &value))) {
-            node = VariantToWString(value);
-        }
-        SafeRelease(fieldName);
-        VariantClear(&value);
-    }
-    return node;
+    ComPtr<IAIMPString> fieldName;
+    Variant value;
+    return selection && selection->GetCount() > 0 && SUCCEEDED(selection->GetValue(0, &fieldName, &value))
+        ? VariantToWString(value) : std::wstring();
 }
 
 } // namespace
 
 SubsonicMusicLibraryStorage::SubsonicMusicLibraryStorage(IAIMPCore* core, LibraryStore* store, SubsonicAlbumArtProvider* covers)
     : core_(core), store_(store), covers_(covers) {
-    covers_->AddRef();
-}
-
-SubsonicMusicLibraryStorage::~SubsonicMusicLibraryStorage() {
-    Finalize();
-    covers_->Release();
 }
 
 void SubsonicMusicLibraryStorage::SetClient(std::shared_ptr<SubsonicClient> client) {
@@ -568,34 +477,26 @@ void SubsonicMusicLibraryStorage::NotifyChanged() {
 }
 
 void SubsonicMusicLibraryStorage::SelectBuiltInTree() {
-    IAIMPServiceMusicLibrary* service = nullptr;
-    IAIMPMLDataStorage* storage = nullptr;
-    IAIMPMLGroupingPresets* presets = nullptr;
-    IAIMPString* storageId = MakeAimpString(core_.get(), kStorageId);
-    if (storageId &&
-        SUCCEEDED(core_.get()->QueryInterface(IID_IAIMPServiceMusicLibrary, reinterpret_cast<void**>(&service))) && service &&
-        SUCCEEDED(service->GetStorageByID(storageId, IID_IAIMPMLDataStorage, reinterpret_cast<void**>(&storage))) && storage) {
-        int removed = 0;
-        if (SUCCEEDED(storage->QueryInterface(IID_IAIMPMLGroupingPresets, reinterpret_cast<void**>(&presets))) && presets) {
-            for (int i = presets->GetCount() - 1; i >= 0; --i) {
-                IAIMPMLGroupingPreset* preset = nullptr;
-                if (SUCCEEDED(presets->Get(i, IID_IAIMPMLGroupingPreset, reinterpret_cast<void**>(&preset))) && preset) {
-                    if (ReadStringProperty(preset, AIMPML_GROUPINGPRESET_PROPID_ID) != kGroupingPresetId &&
-                        SUCCEEDED(presets->Delete(i))) {
-                        ++removed;
-                    }
-                    preset->Release();
-                }
+    const auto service = As<IAIMPServiceMusicLibrary>(core_.Get(), IID_IAIMPServiceMusicLibrary);
+    const auto storageId = MakeAimpString(core_.Get(), kStorageId);
+    ComPtr<IAIMPMLDataStorage> storage;
+    if (!service || !storageId || FAILED(service->GetStorageByID(storageId.Get(), IID_IAIMPMLDataStorage, &storage)) || !storage) {
+        return;
+    }
+    int removed = 0;
+    if (const auto presets = As<IAIMPMLGroupingPresets>(storage.Get(), IID_IAIMPMLGroupingPresets)) {
+        for (int i = presets->GetCount() - 1; i >= 0; --i) {
+            ComPtr<IAIMPMLGroupingPreset> preset;
+            if (SUCCEEDED(presets->Get(i, IID_IAIMPMLGroupingPreset, &preset)) && preset &&
+                PropertyString(preset.Get(), AIMPML_GROUPINGPRESET_PROPID_ID) != kGroupingPresetId &&
+                SUCCEEDED(presets->Delete(i))) {
+                ++removed;
             }
         }
-        if (removed > 0) {
-            LogInfo(L"Removed " + std::to_wstring(removed) + L" grouping(s) saved by an older plugin version.");
-        }
     }
-    SafeRelease(presets);
-    SafeRelease(storage);
-    SafeRelease(service);
-    SafeRelease(storageId);
+    if (removed > 0) {
+        LogInfo(L"Removed " + std::to_wstring(removed) + L" grouping(s) saved by an older plugin version.");
+    }
 }
 
 HRESULT WINAPI SubsonicMusicLibraryStorage::QueryInterface(REFIID riid, void** ppvObject) {
@@ -643,9 +544,9 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsObject(int PropertyID, REF
         return E_INVALIDARG;
     }
     switch (PropertyID) {
-    case AIMPML_DATASTORAGE_PROPID_ID: *Value = MakeAimpString(core_.get(), kStorageId); break;
-    case AIMPML_DATASTORAGE_PROPID_CAPTION: *Value = MakeAimpString(core_.get(), kStorageCaption); break;
-    case AIMPML_DATASTORAGE_PROPID_GROUPINGPRESET: *Value = MakeAimpString(core_.get(), kGroupingPresetId); break;
+    case AIMPML_DATASTORAGE_PROPID_ID: *Value = MakeAimpString(core_.Get(), kStorageId).Detach(); break;
+    case AIMPML_DATASTORAGE_PROPID_CAPTION: *Value = MakeAimpString(core_.Get(), kStorageCaption).Detach(); break;
+    case AIMPML_DATASTORAGE_PROPID_GROUPINGPRESET: *Value = MakeAimpString(core_.Get(), kGroupingPresetId).Detach(); break;
     default: return E_INVALIDARG;
     }
     return *Value ? S_OK : E_FAIL;
@@ -655,29 +556,21 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetValueAsObject(int PropertyID, REF
 }
 
 void WINAPI SubsonicMusicLibraryStorage::Finalize() {
-    SafeRelease(manager_);
+    manager_.Reset();
 }
 
 void WINAPI SubsonicMusicLibraryStorage::Initialize(IAIMPMLDataStorageManager* Manager) try {
-    SafeRelease(manager_);
     manager_ = Manager;
-    if (manager_) {
-        manager_->AddRef();
-    }
 } catch (...) {
     LogCurrentException("SubsonicMusicLibraryStorage::Initialize");
 }
 
-IAIMPMLDataField* SubsonicMusicLibraryStorage::CreateField(const wchar_t* name, int type, int flags) {
-    IAIMPMLDataField* field = nullptr;
-    if (FAILED(core_.get()->CreateObject(IID_IAIMPMLDataField, reinterpret_cast<void**>(&field))) || !field) {
-        return nullptr;
-    }
-    field->SetValueAsInt32(AIMPML_FIELD_PROPID_TYPE, type);
-    field->SetValueAsInt32(AIMPML_FIELD_PROPID_FLAGS, flags);
-    if (IAIMPString* nameObject = MakeAimpString(core_.get(), name)) {
-        field->SetValueAsObject(AIMPML_FIELD_PROPID_NAME, nameObject);
-        nameObject->Release();
+ComPtr<IAIMPMLDataField> SubsonicMusicLibraryStorage::CreateField(const wchar_t* name, int type, int flags) {
+    auto field = Create<IAIMPMLDataField>(core_.Get(), IID_IAIMPMLDataField);
+    if (field) {
+        field->SetValueAsInt32(AIMPML_FIELD_PROPID_TYPE, type);
+        field->SetValueAsInt32(AIMPML_FIELD_PROPID_FLAGS, flags);
+        SetPropertyString(core_.Get(), field.Get(), AIMPML_FIELD_PROPID_NAME, name);
     }
     return field;
 }
@@ -687,16 +580,14 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetFields(int Schema, IAIMPObjectLis
         return E_POINTER;
     }
     *List = nullptr;
-    IAIMPObjectList* list = nullptr;
-    const HRESULT hr = core_.get()->CreateObject(IID_IAIMPObjectList, reinterpret_cast<void**>(&list));
-    if (FAILED(hr)) {
-        return hr;
+    auto list = Create<IAIMPObjectList>(core_.Get(), IID_IAIMPObjectList);
+    if (!list) {
+        return E_FAIL;
     }
     auto addNames = [&](std::initializer_list<const wchar_t*> names) {
         for (const wchar_t* name : names) {
-            if (IAIMPString* value = MakeAimpString(core_.get(), name)) {
-                list->Add(value);
-                value->Release();
+            if (const auto value = MakeAimpString(core_.Get(), name)) {
+                list->Add(value.Get());
             }
         }
     };
@@ -704,9 +595,8 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetFields(int Schema, IAIMPObjectLis
     switch (Schema) {
     case AIMPML_FIELDS_SCHEMA_ALL:
         for (const auto& def : kFields) {
-            if (IAIMPMLDataField* field = CreateField(def.name, def.type, def.flags)) {
-                list->Add(field);
-                field->Release();
+            if (const auto field = CreateField(def.name, def.type, def.flags)) {
+                list->Add(field.Get());
             }
         }
         break;
@@ -726,7 +616,7 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetFields(int Schema, IAIMPObjectLis
     default:
         break;
     }
-    *List = list;
+    *List = list.Detach();
     return S_OK;
 } catch (...) {
     LogCurrentException("SubsonicMusicLibraryStorage::GetFields");
@@ -741,13 +631,9 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::Get(IAIMPObjectList* Fields, VarValu
     *Image = nullptr;
     // AIMP passes the required fields of the first row of a group; the file name carries the song id.
     for (int i = 0; i < Fields->GetCount(); ++i) {
-        IAIMPString* name = nullptr;
-        if (SUCCEEDED(Fields->GetObject(i, IID_IAIMPString, reinterpret_cast<void**>(&name))) && name) {
-            const bool isFileName = FromAimpString(name) == AIMPML_RESERVED_FIELD_FILENAME;
-            name->Release();
-            if (isFileName) {
-                return covers_->GetForSong(PlaylistBridge::ExtractSubsonicSongId(VariantToWString(Values[i])), Request, Image);
-            }
+        ComPtr<IAIMPString> name;
+        if (SUCCEEDED(Fields->GetObject(i, IID_IAIMPString, &name)) && FromAimpString(name.Get()) == AIMPML_RESERVED_FIELD_FILENAME) {
+            return covers_->GetForSong(PlaylistBridge::ExtractSubsonicSongId(VariantToWString(Values[i])), Request, Image);
         }
     }
     return E_FAIL;
@@ -765,16 +651,12 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetGroupingPresets(int Schema, IAIMP
     if (Schema != AIMPML_GROUPINGPRESETS_SCHEMA_BUILTIN) {
         return S_OK;
     }
-    IAIMPString* id = MakeAimpString(core_.get(), kGroupingPresetId);
-    IAIMPString* name = MakeAimpString(core_.get(), kStorageCaption);
-    IAIMPMLGroupingPreset* preset = nullptr;
-    const HRESULT hr = id && name
-        ? Presets->Add(id, name, 0, static_cast<IAIMPMLGroupingTreeDataProvider*>(this), &preset)
+    const auto id = MakeAimpString(core_.Get(), kGroupingPresetId);
+    const auto name = MakeAimpString(core_.Get(), kStorageCaption);
+    ComPtr<IAIMPMLGroupingPreset> preset;
+    return id && name
+        ? Presets->Add(id.Get(), name.Get(), 0, static_cast<IAIMPMLGroupingTreeDataProvider*>(this), &preset)
         : E_OUTOFMEMORY;
-    SafeRelease(preset);
-    SafeRelease(name);
-    SafeRelease(id);
-    return hr;
 } catch (...) {
     LogCurrentException("SubsonicMusicLibraryStorage::GetGroupingPresets");
     return E_FAIL;
@@ -789,10 +671,9 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
 
     std::vector<Field> fields;
     for (int i = 0; i < Fields->GetCount(); ++i) {
-        IAIMPString* name = nullptr;
-        fields.push_back(SUCCEEDED(Fields->GetObject(i, IID_IAIMPString, reinterpret_cast<void**>(&name))) && name
-            ? FieldByName(FromAimpString(name)) : Field::Unknown);
-        SafeRelease(name);
+        ComPtr<IAIMPString> name;
+        fields.push_back(SUCCEEDED(Fields->GetObject(i, IID_IAIMPString, &name)) && name
+            ? FieldByName(FromAimpString(name.Get())) : Field::Unknown);
     }
 
     Query query;
@@ -805,9 +686,7 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
     // With nothing selected the table shows the whole library, so search works everywhere.
     auto rows = index->Search(index->NodeTracks(query.node.empty() ? NodeToken::Tracks : query.node), query.search);
     for (const auto& condition : query.conditions) {
-        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const TrackInfo* track) {
-            return !Matches(*track, condition);
-        }), rows.end());
+        std::erase_if(rows, [&](const TrackInfo* track) { return !Matches(*track, condition); });
     }
 
     const size_t rowCount = rows.size();
@@ -825,19 +704,17 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
                 : Tr(L"The library is empty or the server is unreachable",
                     L"Медиатека пуста или сервер недоступен", L"音乐库为空或无法连接服务器");
         }
-        result = MakeAimpString(core_.get(), hint);
+        result = MakeAimpString(core_.Get(), hint).Detach();
     } else if (distinctValues) {
+        // First seen first among values that differ only in case, so the list never reshuffles.
         std::vector<std::wstring> values;
-        std::unordered_map<std::wstring, bool> seen;
+        std::unordered_set<std::wstring> seen;
         for (const TrackInfo* track : rows) {
-            std::wstring value = TrackFieldText(*track, fields[0]);
-            if (seen.emplace(value, true).second) {
+            if (std::wstring value = TrackFieldText(*track, fields[0]); seen.insert(value).second) {
                 values.push_back(std::move(value));
             }
         }
-        std::sort(values.begin(), values.end(), [](const std::wstring& a, const std::wstring& b) {
-            return CompareText(a, b) < 0;
-        });
+        std::ranges::stable_sort(values, [](const std::wstring& a, const std::wstring& b) { return CompareText(a, b) < 0; });
         result = static_cast<IAIMPMLDataProviderSelection*>(new ValueSelection(std::move(values)));
     } else {
         result = static_cast<IAIMPMLDataProviderSelection*>(new TrackSelection(index, client, fields, std::move(rows)));
@@ -864,20 +741,13 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::AppendFilter(IAIMPMLDataFilterGroup*
         return S_OK;
     }
     const FieldDef& def = kFields[std::size(kFields) - 1];
-    IAIMPMLDataField* field = CreateField(def.name, def.type, def.flags);
+    const auto field = CreateField(def.name, def.type, def.flags);
     if (!field) {
         return E_FAIL;
     }
-    VARIANT value;
-    VariantInit(&value);
-    value.vt = VT_BSTR;
-    value.bstrVal = SysAllocString(node.c_str());
-    IAIMPMLDataFieldFilter* added = nullptr;
-    const HRESULT hr = Filter->Add(field, value, VARIANT{}, AIMPML_FIELDFILTER_OPERATION_EQUALS, &added);
-    SafeRelease(added);
-    VariantClear(&value);
-    field->Release();
-    return hr;
+    const Variant value(node);
+    ComPtr<IAIMPMLDataFieldFilter> added;
+    return Filter->Add(field.Get(), value, VARIANT{}, AIMPML_FIELDFILTER_OPERATION_EQUALS, &added);
 } catch (...) {
     LogCurrentException("SubsonicMusicLibraryStorage::AppendFilter");
     return E_FAIL;
@@ -901,7 +771,7 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPMLGroupingTreeSelection
     if (nodes.empty()) {
         return E_FAIL;
     }
-    *Data = new TreeSelection(core_.get(), std::move(nodes));
+    *Data = new TreeSelection(core_.Get(), std::move(nodes));
     return S_OK;
 } catch (...) {
     LogCurrentException("SubsonicMusicLibraryStorage::GetData");

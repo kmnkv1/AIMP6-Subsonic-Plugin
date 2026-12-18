@@ -1,13 +1,23 @@
 #pragma once
 
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
-#include "SimpleJson.h"
+#include <windows.h>
+
+#include "apiCore.h"
+#include "apiFileManager.h"
+
+#include "Json.h"
 
 class SubsonicClient;
 
@@ -91,8 +101,8 @@ public:
     // Loads <DataDirectory>/cache/metadata/<cacheKey>.json; an absent file yields an empty index.
     void Load(const std::wstring& cacheKey);
     // Publishes an index fetched for cacheKey. Returns false if it is identical to the
-    // current one, or if another account was loaded meanwhile: then nothing is
-    // written and nobody needs to be notified.
+    // current one, or if another account was loaded meanwhile: then the current
+    // index stays and nobody needs to be notified.
     bool Publish(std::shared_ptr<LibraryIndex> index, const std::wstring& cacheKey);
 
 private:
@@ -100,7 +110,70 @@ private:
     LibraryIndexPtr index_{std::make_shared<LibraryIndex>()};
     std::filesystem::path path_;
     std::wstring cacheKey_;
-    std::string json_;
 };
 
 int CompareText(const std::wstring& left, const std::wstring& right);
+
+// One background thread for everything that talks to the server, so AIMP's
+// main thread never waits for the network. Jobs run in order; an optional
+// tick fires when the queue has been idle for the given interval.
+class Worker {
+public:
+    ~Worker() { Stop(); }
+    void Start(std::function<void()> tick, std::chrono::seconds interval);
+    void Post(std::function<void()> job);
+    void Stop(); // drops queued jobs and waits for the running one
+
+private:
+    void Run();
+
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::deque<std::function<void()>> jobs_;
+    std::function<void()> tick_;
+    std::chrono::seconds interval_{0};
+    bool stopping_{false};
+};
+
+// Decides when a Subsonic track counts as played. Pure logic: the plugin feeds
+// it player events and supplies the function that talks to the server.
+//
+// "Now playing" is reported once per started track. A play is submitted once,
+// after the track has actually been heard for half its length or four minutes,
+// whichever comes first. Stopping or skipping earlier submits nothing, and
+// seeking forward does not count as listening.
+class PlaybackTracker {
+public:
+    using Sender = std::function<void(const std::wstring& songId, bool submission)>;
+
+    explicit PlaybackTracker(Sender sender) : sender_(std::move(sender)) {}
+
+    // An empty id means the player moved to something that is not a Subsonic track.
+    void OnTrackStarted(const std::wstring& songId, double durationSeconds, double positionSeconds);
+    void OnPosition(double positionSeconds, double durationSeconds);
+    void OnTrackEnded();
+
+    bool IsTracking() const { return !songId_.empty(); }
+    static double Threshold(double durationSeconds);
+
+private:
+    Sender sender_;
+    std::wstring songId_;
+    double durationSeconds_{0.0};
+    double lastPosition_{0.0};
+    double listenedSeconds_{0.0};
+    bool submitted_{false};
+};
+
+// Glue between Subsonic tracks and AIMP file info objects.
+namespace PlaylistBridge {
+
+// Song id of a stream URL produced by this plugin (any version), or empty for anything else.
+// Called for every file AIMP touches, so it must stay cheap.
+std::wstring ExtractSubsonicSongId(const std::wstring& uri);
+std::wstring ExtractSubsonicSongId(IAIMPFileInfo* info);
+
+HRESULT SetFileInfo(IAIMPCore* core, IAIMPFileInfo* info, const std::wstring& uri, const TrackInfo& track);
+
+} // namespace PlaylistBridge

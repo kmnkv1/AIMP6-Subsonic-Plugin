@@ -5,7 +5,7 @@
 // the release tag against it.
 #define AIMP_SUBSONIC_MAJOR 2
 #define AIMP_SUBSONIC_MINOR 0
-#define AIMP_SUBSONIC_PATCH 1
+#define AIMP_SUBSONIC_PATCH 2
 
 #define AIMP_SUBSONIC_TEXT_(x) #x
 #define AIMP_SUBSONIC_TEXT(x) AIMP_SUBSONIC_TEXT_(x)

@@ -1,0 +1,37 @@
+{
+  "url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/releases/1",
+  "html_url": "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/tag/v2.0.10",
+  "id": 1,
+  "author": { "login": "kmnkv1", "id": 2, "html_url": "https://github.com/kmnkv1", "type": "User" },
+  "tag_name": "v2.0.10",
+  "target_commitish": "main",
+  "name": "v2.0.10",
+  "draft": false,
+  "prerelease": false,
+  "assets": [
+    {
+      "url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/releases/assets/11",
+      "id": 11,
+      "name": "aimp_subsonic-v2.0.10-x64.zip",
+      "uploader": { "login": "github-actions[bot]", "id": 3, "type": "Bot" },
+      "content_type": "application/zip",
+      "state": "uploaded",
+      "size": 300000,
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "browser_download_url": "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/aimp_subsonic-v2.0.10-x64.zip"
+    },
+    {
+      "url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/releases/assets/12",
+      "id": 12,
+      "name": "aimp_subsonic-v2.0.10.aimppack",
+      "uploader": { "login": "github-actions[bot]", "id": 3, "type": "Bot" },
+      "content_type": "application/octet-stream",
+      "state": "uploaded",
+      "size": 600000,
+      "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+      "browser_download_url": "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/aimp_subsonic-v2.0.10.aimppack"
+    }
+  ],
+  "tarball_url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/tarball/v2.0.10",
+  "body": "notes"
+}

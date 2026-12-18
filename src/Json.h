@@ -14,7 +14,6 @@ struct TrackInfo {
     std::wstring albumId;
     std::wstring coverArt;
     std::wstring genre;
-    std::wstring playlistId;
     std::wstring suffix;
     std::wstring created; // ISO-8601 timestamp as sent by the server
     int bitRate{0};
@@ -34,15 +33,11 @@ struct PlaylistInfo {
     std::vector<std::wstring> songIds;
     int songCount{0};
     int durationSeconds{0};
-    bool isPublic{false};
 };
 
 struct ArtistInfo {
     std::wstring id;
     std::wstring name;
-    std::wstring coverArt;
-    std::vector<std::wstring> albumIds;
-    int albumCount{0};
 };
 
 struct AlbumInfo {
@@ -53,7 +48,6 @@ struct AlbumInfo {
     std::wstring coverArt;
     std::wstring genre;
     std::wstring created;
-    std::vector<std::wstring> songIds;
     int songCount{0};
     int durationSeconds{0};
     int year{0};
@@ -61,13 +55,10 @@ struct AlbumInfo {
 
 std::optional<std::string> JsonGetString(const std::string& objectText, const std::string& key);
 std::optional<int> JsonGetInt(const std::string& objectText, const std::string& key);
-std::optional<long long> JsonGetInt64(const std::string& objectText, const std::string& key);
-std::optional<bool> JsonGetBool(const std::string& objectText, const std::string& key);
 std::vector<std::string> JsonGetStringArray(const std::string& objectText, const std::string& key);
+// The objects stored under `key`, each as its own JSON text.
+std::vector<std::string> JsonGetObjects(const std::string& json, const std::string& key);
 std::vector<TrackInfo> ParseTrackArray(const std::string& json, const std::string& key);
 std::vector<TrackInfo> ParseAlbumTracks(const std::string& json);
-std::vector<PlaylistInfo> ParsePlaylists(const std::string& json);
-std::vector<PlaylistInfo> ParsePlaylistsForKey(const std::string& json, const std::string& key);
-std::vector<ArtistInfo> ParseArtists(const std::string& json);
-std::vector<ArtistInfo> ParseArtistsForKey(const std::string& json, const std::string& key);
+std::vector<PlaylistInfo> ParsePlaylists(const std::string& json, const std::string& key);
 std::vector<AlbumInfo> ParseAlbums(const std::string& json, const std::string& key);

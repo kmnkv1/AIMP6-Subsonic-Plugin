@@ -1,14 +1,14 @@
-#include "SubsonicOptionsFrame.h"
+#include "Options.h"
 
 #include <algorithm>
+#include <utility>
+
+#include <windows.h>
 #include <commctrl.h>
 #include <uxtheme.h>
 
-#include "Diagnostics.h"
+#include "Common.h"
 #include "Version.h"
-#include "i18n.h"
-
-extern HMODULE g_moduleHandle;
 
 using L10n::Tr;
 
@@ -23,6 +23,8 @@ enum ControlId {
     kIdShowPassword,
     kIdStreamFormat,
     kIdTestConnection,
+    kIdCheckUpdates,
+    kIdInstallUpdate,
 };
 
 std::wstring GetText(HWND hwnd) {
@@ -66,6 +68,12 @@ LRESULT CALLBACK TabHook(int code, WPARAM wParam, LPARAM lParam) try {
     return CallNextHookEx(g_tabHook, code, wParam, lParam);
 }
 
+// DeleteObject ignores a null handle.
+template <typename... Handles>
+void DeleteObjects(Handles&... handles) {
+    (DeleteObject(std::exchange(handles, nullptr)), ...);
+}
+
 bool IsChecked(HWND hwnd) {
     return SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
 }
@@ -77,32 +85,20 @@ void SetChecked(HWND hwnd, bool checked) {
 } // namespace
 
 SubsonicOptionsFrame::SubsonicOptionsFrame(IAIMPCore* core, std::function<void(const SubsonicConfig&)> apply,
-    std::function<void(const SubsonicConfig&, TestDone)> test)
-    : core_(core), apply_(std::move(apply)), test_(std::move(test)) {
+    std::function<void(const SubsonicConfig&, TestDone)> test, std::function<void()> checkUpdates, std::function<void()> installUpdate)
+    : ComObject(IID_IAIMPOptionsDialogFrame), core_(core), apply_(std::move(apply)), test_(std::move(test)),
+      checkUpdates_(std::move(checkUpdates)), installUpdate_(std::move(installUpdate)) {
 }
 
 SubsonicOptionsFrame::~SubsonicOptionsFrame() {
     DestroyFrame();
 }
 
-HRESULT WINAPI SubsonicOptionsFrame::QueryInterface(REFIID riid, void** ppvObject) {
-    if (!ppvObject) {
-        return E_POINTER;
-    }
-    *ppvObject = nullptr;
-    if (riid == IID_IUnknown || riid == IID_IAIMPOptionsDialogFrame) {
-        *ppvObject = static_cast<IAIMPOptionsDialogFrame*>(this);
-        AddRef();
-        return S_OK;
-    }
-    return E_NOINTERFACE;
-}
-
 HRESULT WINAPI SubsonicOptionsFrame::GetName(IAIMPString** S) try {
     if (!S) {
         return E_POINTER;
     }
-    *S = MakeAimpString(core_.get(), L"Subsonic");
+    *S = MakeAimpString(core_.Get(), L"Subsonic").Detach();
     return *S ? S_OK : E_FAIL;
 } catch (...) {
     LogCurrentException("SubsonicOptionsFrame::GetName");
@@ -130,7 +126,8 @@ HWND WINAPI SubsonicOptionsFrame::CreateFrame(HWND ParentWnd) try {
     g_tabHook = SetWindowsHookExW(WH_GETMESSAGE, TabHook, nullptr, GetCurrentThreadId());
     CreateControls();
     LayoutControls();
-    LoadIntoControls(LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig()));
+    SetUpdateStatus(updateText_, canInstall_);
+    LoadIntoControls(LoadSavedConfig(core_.Get()));
     return host_;
 } catch (...) {
     LogCurrentException("SubsonicOptionsFrame::CreateFrame");
@@ -148,18 +145,8 @@ void WINAPI SubsonicOptionsFrame::DestroyFrame() try {
     }
     ++testGeneration_;
     labels_.clear();
-    DeleteObject(font_);
-    DeleteObject(boldFont_);
-    font_ = boldFont_ = nullptr;
+    DeleteObjects(font_, boldFont_, backgroundBrush_, editBackgroundBrush_);
     fontHeight_ = 0;
-    if (backgroundBrush_) {
-        DeleteObject(backgroundBrush_);
-        backgroundBrush_ = nullptr;
-    }
-    if (editBackgroundBrush_) {
-        DeleteObject(editBackgroundBrush_);
-        editBackgroundBrush_ = nullptr;
-    }
 } catch (...) {
     LogCurrentException("SubsonicOptionsFrame::DestroyFrame");
 }
@@ -170,13 +157,13 @@ void WINAPI SubsonicOptionsFrame::Notification(int ID) try {
     }
     switch (ID) {
     case AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_LOAD:
-        LoadIntoControls(LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig()));
+        LoadIntoControls(LoadSavedConfig(core_.Get()));
         break;
     case AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_SAVE:
         SaveFromControls();
         break;
     case AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_RESET:
-        LoadIntoControls(DefaultSubsonicConfig());
+        LoadIntoControls(SubsonicConfig{});
         MarkModified();
         break;
     default:
@@ -258,6 +245,17 @@ LRESULT SubsonicOptionsFrame::HandleMessage(UINT message, WPARAM wParam, LPARAM 
         case kIdCheck:
             MarkModified();
             return 0;
+        case kIdCheckUpdates:
+            if (checkUpdates_) {
+                SetUpdateStatus(Tr(L"Checking\x2026", L"Проверка\x2026", L"正在检查\x2026"), canInstall_);
+                checkUpdates_();
+            }
+            return 0;
+        case kIdInstallUpdate:
+            if (installUpdate_) {
+                installUpdate_();
+            }
+            return 0;
         case kIdStreamFormat:
             if (HIWORD(wParam) == CBN_SELCHANGE) {
                 UpdateBitRateEnabled();
@@ -331,6 +329,10 @@ void SubsonicOptionsFrame::CreateControls() {
     ignoreTlsCertificateErrorsCheck_ = CreateCheck(kIdCheck, Tr(L"Allow self-signed HTTPS certificates",
         L"Разрешить самоподписанные сертификаты HTTPS", L"允许自签名 HTTPS 证书"));
     debugLoggingCheck_ = CreateCheck(kIdCheck, Tr(L"Write a debug log", L"Вести отладочный журнал", L"写入调试日志"));
+    checkUpdatesCheck_ = CreateCheck(kIdCheck, Tr(L"Check for plugin updates once a day", L"Проверять обновления плагина раз в сутки", L"每天检查一次插件更新"));
+    checkNowButton_ = CreateControl(L"BUTTON", Tr(L"Check now", L"Проверить сейчас", L"立即检查"), WS_TABSTOP | BS_PUSHBUTTON, kIdCheckUpdates);
+    updateLabel_ = CreateControl(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS);
+    installButton_ = CreateControl(L"BUTTON", Tr(L"Install", L"Установить", L"安装"), WS_TABSTOP | BS_PUSHBUTTON, kIdInstallUpdate);
 }
 
 void SubsonicOptionsFrame::UpdateFonts(int height) {
@@ -357,7 +359,7 @@ void SubsonicOptionsFrame::UpdateFonts(int height) {
 }
 
 void SubsonicOptionsFrame::LayoutControls() {
-    if (!host_ || !debugLoggingCheck_) {
+    if (!host_ || !installButton_) {
         return;
     }
     RECT rect{};
@@ -431,6 +433,13 @@ void SubsonicOptionsFrame::LayoutControls() {
     begin();
     check(ignoreTlsCertificateErrorsCheck_, labelX);
     check(debugLoggingCheck_, labelX);
+    check(checkUpdatesCheck_, labelX);
+    y += rowGap;
+    const int installWidth = px(96);
+    move(checkNowButton_, labelX, y, labelWidth - px(8), px(26));
+    move(updateLabel_, editX, y + px(5), editWidth - installWidth - px(6), px(17));
+    move(installButton_, editX + editWidth - installWidth, y, installWidth, px(26));
+    y += px(28);
     end(3);
     SelectObject(dc, previousFont);
     ReleaseDC(host_, dc);
@@ -465,6 +474,7 @@ void SubsonicOptionsFrame::LoadIntoControls(const SubsonicConfig& config) {
     SetChecked(autoRefreshCheck_, config.autoRefresh);
     SetChecked(ignoreTlsCertificateErrorsCheck_, config.ignoreTlsCertificateErrors);
     SetChecked(debugLoggingCheck_, config.debugLogging);
+    SetChecked(checkUpdatesCheck_, config.checkUpdates);
     SetChecked(showPasswordCheck_, false);
     SendMessageW(passwordEdit_, EM_SETPASSWORDCHAR, L'\x25CF', 0);
     SetStatus(Status::Neutral, L"");
@@ -472,9 +482,9 @@ void SubsonicOptionsFrame::LoadIntoControls(const SubsonicConfig& config) {
 }
 
 SubsonicConfig SubsonicOptionsFrame::ReadFromControls() const {
-    const SubsonicConfig defaults = DefaultSubsonicConfig();
+    const SubsonicConfig defaults = SubsonicConfig{};
     // Start from what is saved: settings without a control here (LibraryPageSize) stay as they are.
-    SubsonicConfig config = LoadPluginConfig(core_.get()).value_or(defaults);
+    SubsonicConfig config = LoadSavedConfig(core_.Get());
     config.serverUrl = Trimmed(GetText(serverUrlEdit_));
     while (!config.serverUrl.empty() && config.serverUrl.back() == L'/') {
         config.serverUrl.pop_back();
@@ -489,18 +499,19 @@ SubsonicConfig SubsonicOptionsFrame::ReadFromControls() const {
     config.autoRefresh = IsChecked(autoRefreshCheck_);
     config.ignoreTlsCertificateErrors = IsChecked(ignoreTlsCertificateErrorsCheck_);
     config.debugLogging = IsChecked(debugLoggingCheck_);
+    config.checkUpdates = IsChecked(checkUpdatesCheck_);
     return config;
 }
 
 void SubsonicOptionsFrame::SaveFromControls() {
     const SubsonicConfig config = ReadFromControls();
-    const SubsonicConfig previous = LoadPluginConfig(core_.get()).value_or(DefaultSubsonicConfig());
+    const SubsonicConfig previous = LoadSavedConfig(core_.Get());
     if (!previous.ignoreTlsCertificateErrors && config.ignoreTlsCertificateErrors) {
         MessageBoxW(host_, Tr(L"HTTPS certificate checks are now off. Use this only with your own server on a network you trust.",
             L"Проверка сертификатов HTTPS отключена. Используйте это только со своим сервером в доверенной сети.",
             L"已禁用 HTTPS 证书校验。请仅在受信任网络中的自有服务器上使用。"), kMessageTitle, MB_OK | MB_ICONWARNING);
     }
-    if (SavePluginConfig(core_.get(), config)) {
+    if (SavePluginConfig(core_.Get(), config)) {
         apply_(config);
     } else {
         SetStatus(Status::Error, Tr(L"Could not save the settings.", L"Не удалось сохранить настройки.", L"保存失败。"));
@@ -549,6 +560,19 @@ void SubsonicOptionsFrame::SetStatus(Status status, const std::wstring& text) {
     InvalidateRect(host_, &statusArea_, TRUE); // the label is transparent: the page wipes the old text
 }
 
+void SubsonicOptionsFrame::SetUpdateStatus(const std::wstring& text, bool canInstall) {
+    updateText_ = text;
+    canInstall_ = canInstall;
+    if (host_) {
+        SetWindowTextW(updateLabel_, text.c_str());
+        ShowWindow(installButton_, canInstall ? SW_SHOW : SW_HIDE);
+        RECT area{};
+        GetWindowRect(updateLabel_, &area);
+        MapWindowPoints(nullptr, host_, reinterpret_cast<POINT*>(&area), 2);
+        InvalidateRect(host_, &area, TRUE); // the label is transparent: the page wipes the old text
+    }
+}
+
 void SubsonicOptionsFrame::UpdateBitRateEnabled() {
     // Original files are sent as they are; a bitrate limit applies to transcoding only.
     const auto format = static_cast<size_t>(SendMessageW(streamFormatCombo_, CB_GETCURSEL, 0, 0));
@@ -561,10 +585,8 @@ void SubsonicOptionsFrame::MarkModified() {
     if (loading_) {
         return;
     }
-    IAIMPServiceOptionsDialog* options = nullptr;
-    if (SUCCEEDED(core_.get()->QueryInterface(IID_IAIMPServiceOptionsDialog, reinterpret_cast<void**>(&options))) && options) {
-        options->FrameModified(static_cast<IAIMPOptionsDialogFrame*>(this));
-        options->Release();
+    if (const auto options = As<IAIMPServiceOptionsDialog>(core_.Get(), IID_IAIMPServiceOptionsDialog)) {
+        options->FrameModified(this);
     }
 }
 
@@ -576,16 +598,13 @@ void SubsonicOptionsFrame::UpdateTheme(COLORREF background) {
     backgroundColor_ = background;
     textColor_ = dark ? RGB(240, 240, 240) : RGB(0, 0, 0);
     // Themed check boxes look like AIMP's, but draw black text whatever the page says: on a dark page they go plain.
-    for (HWND check : {showPasswordCheck_, scrobbleCheck_, autoRefreshCheck_, ignoreTlsCertificateErrorsCheck_, debugLoggingCheck_}) {
+    for (HWND check : {showPasswordCheck_, scrobbleCheck_, autoRefreshCheck_, ignoreTlsCertificateErrorsCheck_, debugLoggingCheck_, checkUpdatesCheck_}) {
         if (check) {
             SetWindowTheme(check, dark ? L"" : nullptr, dark ? L"" : nullptr);
         }
     }
     editBackgroundColor_ = dark ? RGB(std::min(r + 16, 255), std::min(g + 16, 255), std::min(b + 16, 255)) : RGB(255, 255, 255);
-    if (backgroundBrush_) {
-        DeleteObject(backgroundBrush_);
-        DeleteObject(editBackgroundBrush_);
-    }
+    DeleteObjects(backgroundBrush_, editBackgroundBrush_);
     backgroundBrush_ = CreateSolidBrush(backgroundColor_);
     editBackgroundBrush_ = CreateSolidBrush(editBackgroundColor_);
 }

@@ -1,7 +1,7 @@
 #include <iostream>
 #include <string>
 
-#include "SimpleJson.h"
+#include "Json.h"
 
 // Dry parser tests using Navidrome/OpenSubsonic shaped responses. Navidrome
 // repeats keys per index group and nests objects/arrays (genres, artists,
@@ -15,32 +15,6 @@ void Expect(bool condition, const char* message) {
     if (!condition) {
         std::cerr << "FAIL: " << message << "\n";
         g_ok = false;
-    }
-}
-
-void TestArtistsAcrossIndexGroups() {
-    const std::string json = R"({"subsonic-response":{"status":"ok","version":"1.16.1",
-        "type":"navidrome","serverVersion":"0.55.2","openSubsonic":true,
-        "artists":{"index":[
-            {"name":"A","artist":[
-                {"id":"a1","name":"Aerosmith","coverArt":"ar-a1","albumCount":3,
-                 "artistImageUrl":"https://x/ar-a1","roles":["artist","albumartist"]},
-                {"id":"a2","name":"Air","coverArt":"ar-a2","albumCount":1}
-            ]},
-            {"name":"B","artist":[
-                {"id":"b1","name":"Beck","coverArt":"ar-b1","albumCount":2}
-            ]},
-            {"name":"C","artist":[
-                {"id":"c1","name":"Can","coverArt":"ar-c1","albumCount":4}
-            ]}
-        ],"lastModified":1750000000000,"ignoredArticles":"The El La Los"}}})";
-
-    const auto artists = ParseArtists(json);
-    Expect(artists.size() == 4, "getArtists must collect artists from every index group");
-    if (artists.size() == 4) {
-        Expect(artists[0].id == L"a1" && artists[0].albumCount == 3, "first artist parsed");
-        Expect(artists[2].id == L"b1", "artist from second index group parsed");
-        Expect(artists[3].id == L"c1", "artist from third index group parsed");
     }
 }
 
@@ -198,7 +172,7 @@ void TestPlaylistEntries() {
     const auto tracks = ParseTrackArray(json, "entry");
     Expect(tracks.size() == 2, "getPlaylist entries parsed");
 
-    const auto playlists = ParsePlaylists(json);
+    const auto playlists = ParsePlaylists(json, "playlist");
     Expect(playlists.size() == 1, "playlist object parsed");
     if (playlists.size() == 1) {
         Expect(playlists[0].id == L"pl1" && playlists[0].songCount == 2, "playlist fields parsed");
@@ -225,8 +199,8 @@ void TestFuzzerFindings() {
 
 } // namespace
 
-int main() {
-    TestArtistsAcrossIndexGroups();
+// Run by LogicTests.cpp.
+int JsonTests() {
     TestSingleSongWithNestedOpenSubsonicFields();
     TestCompilationCredits();
     TestAlbumListWithNestedReleaseDates();

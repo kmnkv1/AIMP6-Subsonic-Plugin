@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.2
+
+- Installing is one step: open `aimp_subsonic-vX.Y.Z.aimppack` (or drop it on AIMP) and AIMP installs the plugin itself, for 32-bit and 64-bit alike. The zips remain for installing by hand.
+- The plugin looks for a newer release on GitHub once a day and offers it in the `Subsonic` menu and on the settings page (`Check now`, `Install`). The package is downloaded from GitHub only and opened only if its SHA-256 matches the one GitHub publishes; AIMP then installs it and offers to restart. Nothing about you or your server is sent. The check can be switched off.
+- Start-up with a large library is several times faster: a saved index of 20 000 tracks loads in about 0.13 s instead of about 1 s.
+- The values in a column filter's list no longer change places when they differ only in upper and lower case.
+- If the password cannot be encrypted, saving the settings now changes nothing instead of saving half of them.
+- A good deal less code inside; built as C++23.
+
 ## 2.0.1
 
 Robustness only; nothing looks or works differently.

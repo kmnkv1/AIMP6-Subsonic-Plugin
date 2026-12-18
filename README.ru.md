@@ -6,7 +6,7 @@
 
 Плагин добавляет в фонотеку AIMP сервер Navidrome или другой сервер, совместимый с Subsonic: музыку с сервера можно просматривать, искать и слушать как локальную коллекцию.
 
-Версия 2.0.1. Собирается для 64-битного (x64) и 32-битного (x86) AIMP 6; в работающем AIMP проверена только сборка x64 (AIMP 6.00, Navidrome 0.65).
+Версия 2.0.2. Собирается для 64-битного (x64) и 32-битного (x86) AIMP 6; в работающем AIMP проверена только сборка x64 (AIMP 6.00, Navidrome 0.65).
 
 ## Благодарности
 
@@ -35,10 +35,14 @@
 
 ## Установка
 
-1. Закройте AIMP.
-2. Возьмите сборку под свой AIMP (x64 или x86) и скопируйте `aimp_subsonic.dll` в `AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll`.
+1. Скачайте `aimp_subsonic-vX.Y.Z.aimppack` из [последнего релиза](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest) и откройте его (двойным щелчком или перетащив на AIMP). AIMP установит плагин в папку профиля без прав администратора и предложит перезапуститься. Один пакет подходит и 32-битному, и 64-битному AIMP.
+2. Либо вручную: закройте AIMP, возьмите zip под свой AIMP (x64 или x86) и скопируйте `aimp_subsonic.dll` в `AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll`.
 3. Запустите AIMP, откройте Настройки → Плагины → Subsonic, укажите адрес сервера, имя пользователя и пароль и нажмите «Проверить подключение».
 4. Откройте фонотеку и выберите `Subsonic`. Медиатека загрузится сама.
+
+### Обновления
+
+Раз в сутки плагин спрашивает у GitHub, нет ли более нового релиза. Если есть, в меню появляется `Subsonic → Установить обновление X.Y.Z`, а на странице настроек – строка о новой версии и кнопка «Установить»; кнопка «Проверить сейчас» там же спрашивает сразу. При установке `.aimppack` скачивается с GitHub, сверяется с SHA-256, который GitHub публикует для него, и передаётся AIMP, а тот спрашивает подтверждение; после этого перезапустите AIMP. В запросе есть только версия плагина: ни адреса сервера, ни имени пользователя, ни cookie. Ежедневную проверку отключает настройка «Проверять обновления плагина раз в сутки».
 
 ### Обновление с версии 1.x
 
@@ -55,6 +59,7 @@
 | Автоматически обновлять медиатеку | включено | |
 | Разрешить самоподписанные сертификаты HTTPS | выключено | Только для своего сервера в доверенной сети. Действует на запросы плагина; ссылки на потоки открывает сам AIMP. |
 | Вести отладочный журнал | выключено | |
+| Проверять обновления плагина раз в сутки | включено | См. «Обновления» выше. |
 
 ## Где хранятся данные
 
@@ -77,7 +82,7 @@
 
 ## Сборка
 
-CMake, C++17, Visual Studio 2022 или новее. Официальный SDK AIMP 6.00 ищется в `-DAIMP_SDK_DIR=...`, `%AIMP_SDK_DIR%` или `third_party/aimp_sdk`; иначе CMake скачивает его с aimp.ru и проверяет SHA-256.
+CMake, C++23, Visual Studio 2022 или новее. Официальный SDK AIMP 6.00 ищется в `-DAIMP_SDK_DIR=...`, `%AIMP_SDK_DIR%` или `third_party/aimp_sdk`; иначе CMake скачивает его с aimp.ru и проверяет SHA-256.
 
 ```powershell
 cmake -S . -B build -A x64
@@ -89,12 +94,8 @@ cmake --build build --config Release --target aimp_subsonic
 Тесты (AIMP и сервер не нужны):
 
 ```powershell
-cmake --build build --config Release --target aimp_subsonic_load_tests aimp_subsonic_logic_tests aimp_subsonic_security_tests aimp_subsonic_json_tests aimp_subsonic_options_tests
-build\Release\aimp_subsonic_load_tests.exe (Resolve-Path build\Release\aimp_subsonic.dll)
-build\Release\aimp_subsonic_logic_tests.exe
-build\Release\aimp_subsonic_security_tests.exe
-build\Release\aimp_subsonic_json_tests.exe
-build\Release\aimp_subsonic_options_tests.exe
+cmake --build build --config Release --target aimp_subsonic_tests
+ctest --test-dir build -C Release --output-on-failure
 ```
 
 `-DAIMP_SUBSONIC_SANITIZE=ON` собирает тесты с AddressSanitizer, а `-DAIMP_SUBSONIC_FUZZ=ON` добавляет `aimp_subsonic_fuzz` – цель libFuzzer для парсеров с начальными примерами в `tests/fuzz-corpus` (только MSVC x64; сам плагин с санитайзером не собирается).

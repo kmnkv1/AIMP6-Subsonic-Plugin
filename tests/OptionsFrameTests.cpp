@@ -11,8 +11,8 @@
 #include "apiCore.h"
 #include "apiOptions.h"
 
-#include "Config.h"
-#include "SubsonicOptionsFrame.h"
+#include "Common.h"
+#include "Options.h"
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
@@ -133,6 +133,14 @@ int wmain(int argc, wchar_t* argv[]) {
     }());
     Check(player.values[L"AIMPSubsonic\\Password"].empty() && player.values[L"AIMPSubsonic\\PasswordProtected"].size() > 20,
         "the password is stored protected only");
+    SaveIntSetting(&player, kSettingLastUpdateCheck, 42);
+    Check(LoadIntSetting(&player, kSettingLastUpdateCheck, 0) == 42 && LoadIntSetting(&player, L"AIMPSubsonic\\Absent", 7) == 7 &&
+        LoadIntSetting(&player, kSettingCheckUpdates, 0) == 1 && LoadPluginConfig(&player)->checkUpdates,
+        "single settings are read and written, and updates are checked unless switched off");
+    FakePlayer unconfigured;
+    SaveIntSetting(&unconfigured, kSettingCheckUpdates, 0);
+    Check(!LoadPluginConfig(&unconfigured) && !LoadSavedConfig(&unconfigured).checkUpdates,
+        "a setting saved before a server is set up is still shown as saved");
 
     int applied = 0;
     bool failing = false; // makes the plugin side throw, as it would without memory or threads

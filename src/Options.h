@@ -3,31 +3,31 @@
 #include <functional>
 #include <string>
 #include <vector>
+
 #include <windows.h>
 
 #include "apiOptions.h"
 
-#include "AimpString.h"
-#include "ComBase.h"
-#include "Config.h"
+#include "Aimp.h"
+#include "Common.h"
 
 // The "Subsonic" page of AIMP's options dialog, built from plain Win32 controls.
-class SubsonicOptionsFrame final : public IAIMPOptionsDialogFrame, public ComBase {
+class SubsonicOptionsFrame : public ComObject<IAIMPOptionsDialogFrame> {
 public:
     using TestDone = std::function<void(bool ok, std::wstring error)>;
     // apply: the settings were saved. test: check these settings without blocking, then call back on this thread.
+    // checkUpdates, installUpdate: the two update buttons; the answer comes through SetUpdateStatus.
     SubsonicOptionsFrame(IAIMPCore* core, std::function<void(const SubsonicConfig&)> apply,
-        std::function<void(const SubsonicConfig&, TestDone)> test);
+        std::function<void(const SubsonicConfig&, TestDone)> test,
+        std::function<void()> checkUpdates = {}, std::function<void()> installUpdate = {});
     ~SubsonicOptionsFrame() override;
-
-    HRESULT WINAPI QueryInterface(REFIID riid, void** ppvObject) override;
-    ULONG WINAPI AddRef() override { return AddRefImpl(); }
-    ULONG WINAPI Release() override { return ReleaseImpl(); }
 
     HRESULT WINAPI GetName(IAIMPString** S) override;
     HWND WINAPI CreateFrame(HWND ParentWnd) override;
     void WINAPI DestroyFrame() override;
     void WINAPI Notification(int ID) override;
+    // The line next to "Check now", and whether there is an update to install. Kept while the page is closed.
+    void SetUpdateStatus(const std::wstring& text, bool canInstall);
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 
 private:
@@ -50,9 +50,13 @@ private:
     HWND CreateLabel(const std::wstring& caption);
     HWND CreateCheck(int id, const std::wstring& caption);
 
-    AimpCoreRef core_;
+    ComPtr<IAIMPCore> core_;
     std::function<void(const SubsonicConfig&)> apply_;
     std::function<void(const SubsonicConfig&, TestDone)> test_;
+    std::function<void()> checkUpdates_;
+    std::function<void()> installUpdate_;
+    std::wstring updateText_;
+    bool canInstall_{false};
     HWND host_{nullptr};
     HWND serverUrlEdit_{nullptr};
     HWND usernameEdit_{nullptr};
@@ -65,6 +69,10 @@ private:
     HWND autoRefreshCheck_{nullptr};
     HWND ignoreTlsCertificateErrorsCheck_{nullptr};
     HWND debugLoggingCheck_{nullptr};
+    HWND checkUpdatesCheck_{nullptr};
+    HWND checkNowButton_{nullptr};
+    HWND updateLabel_{nullptr};
+    HWND installButton_{nullptr};
     HWND testButton_{nullptr};
     HWND statusLabel_{nullptr};
     HWND groups_[4]{};       // the captions; the frames are drawn by the page

@@ -4,7 +4,11 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -12,14 +16,14 @@
 #include <vector>
 #include <windows.h>
 
-#include "LibraryIndex.h"
-#include "PlaybackTracker.h"
-#include "PlaylistBridge.h"
-#include "SubsonicClient.h"
-#include "Worker.h"
-#include "i18n.h"
+#include "Common.h"
+#include "Library.h"
+#include "Client.h"
 
 HMODULE g_moduleHandle = nullptr;
+
+int JsonTests();     // SimpleJsonNavidromeTests.cpp
+int SecurityTests(); // SecurityTests.cpp
 
 namespace {
 
@@ -137,6 +141,22 @@ void TestIndexJson() {
     Expect(LibraryIndex::FromJson("{\"cachedTrack\":[{\"id\":")->tracks.empty(), "a truncated cache file does not crash");
 }
 
+void TestStore() {
+    const auto path = DataDirectory() / L"cache" / L"metadata" / L"store-test.json";
+    std::filesystem::remove(path);
+    LibraryStore store;
+    store.Load(L"store-test");
+    Expect(store.Get()->tracks.empty(), "no cache file gives an empty library");
+    const auto index = SampleIndex();
+    Expect(!store.Publish(SampleIndex(), L"another-account") && store.Get()->tracks.empty(), "an index for another account is not published");
+    Expect(store.Publish(index, L"store-test") && store.Get() == index, "a new index is published");
+    Expect(!store.Publish(SampleIndex(), L"store-test") && store.Get() == index, "an identical index changes nothing");
+    LibraryStore restarted;
+    restarted.Load(L"store-test");
+    Expect(restarted.Get()->ToJson() == index->ToJson(), "a published index is there after a restart");
+    std::filesystem::remove(path);
+}
+
 void TestPlaybackTracker() {
     std::vector<std::pair<std::wstring, bool>> sent;
     PlaybackTracker tracker([&](const std::wstring& id, bool submission) { sent.emplace_back(id, submission); });
@@ -175,6 +195,25 @@ void TestSongId() {
     Expect(ExtractSubsonicSongId(L"http://h/rest/getCoverArt.view?id=abc").empty(), "other endpoints are not tracks");
     Expect(ExtractSubsonicSongId(L"C:\\Music\\rest\\stream?id=1.flac").empty(), "local files are not tracks");
     Expect(ExtractSubsonicSongId(L"").empty(), "empty");
+}
+
+// AIMP knows a track by its URL: a URL that changes between versions orphans playlists and statistics.
+void TestStreamUrl() {
+    SubsonicConfig config;
+    config.serverUrl = L"https://music.example.com/navi";
+    config.username = L"li stener";
+    config.password = L"not-a-real-password";
+    const std::wstring base = L"https://music.example.com/navi/rest/stream.view?u=li%20stener&t=6cf17ad0f44cde8ce394c33c90b3882c&s=891019fe468e920f&v=1.16.1&c=aimp-subsonic&f=json&id=a%2Fb%D1%91~";
+    Expect(SubsonicClient(config).BuildStreamUrl(L"a/b\x451~") == base + L"&format=mp3&maxBitRate=320&estimateContentLength=true",
+        "the stream URL is the same as in 2.0.0");
+    Expect(SubsonicClient(config).MetadataCacheKey() == L"248551739c054baa04807a0720e49656", "the cache file name is the same as in 2.0.0");
+    config.streamFormat = L"RAW";
+    Expect(SubsonicClient(config).BuildStreamUrl(L"a/b\x451~") == base + L"&format=raw", "original files are asked for without a bitrate");
+    config.streamFormat = L"opus";
+    config.maxBitRate = 128;
+    Expect(SubsonicClient(config).BuildStreamUrl(L"a/b\x451~") == base + L"&format=opus&maxBitRate=128&estimateContentLength=true",
+        "format and bitrate are part of the stream URL");
+    Expect(PlaylistBridge::ExtractSubsonicSongId(base) == L"a/b\x451~", "the id comes back out of the URL");
 }
 
 void TestLanguage() {
@@ -266,7 +305,7 @@ void TestRefreshFailures() {
         StubServer server(std::move(answer));
         std::wstring error;
         const auto index = refresh(server.Config(), &error);
-        const bool ok = !index && error.find(reason) != std::wstring::npos && previous->ToJson() == before;
+        const bool ok = !index && error.contains(reason) && previous->ToJson() == before;
         if (!ok) {
             std::wcerr << L"  got error text: " << error << L"\n";
         }
@@ -282,11 +321,11 @@ void TestRefreshFailures() {
     expectFailure("a response cut short fails the refresh", [](const std::string& path) {
         // Announces more bytes than it sends, like a connection lost mid-download.
         const std::string body = "{\"subsonic-response\":{\"status\":\"ok\",\"albumList2\":{\"album\":[{\"id\":\"a\"";
-        return path.find("getScanStatus") != std::string::npos ? Http("404 Not Found", "")
+        return path.contains("getScanStatus") ? Http("404 Not Found", "")
             : "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size() + 500) + "\r\nConnection: close\r\n\r\n" + body;
     }, L"");
     expectFailure("a failure halfway through fails the whole refresh", [](const std::string& path) {
-        return path.find("getPlaylists") != std::string::npos ? Http("500 Internal Server Error", "") : Ok("");
+        return path.contains("getPlaylists") ? Http("500 Internal Server Error", "") : Ok("");
     }, L"HTTP error 500");
 
     // Nothing listens on the port once the stub is gone.
@@ -296,17 +335,17 @@ void TestRefreshFailures() {
         closed = server.Config();
     }
     std::wstring error;
-    Expect(!refresh(closed, &error) && error.find(L"cannot be reached") != std::wstring::npos, "a closed port fails the refresh with a readable reason");
+    Expect(!refresh(closed, &error) && error.contains(L"cannot be reached"), "a closed port fails the refresh with a readable reason");
 
     // And a healthy server still works through the same code.
     StubServer healthy([](const std::string& path) {
-        if (path.find("getScanStatus") != std::string::npos) {
+        if (path.contains("getScanStatus")) {
             return Ok(",\"scanStatus\":{\"scanning\":false,\"count\":1,\"lastScan\":\"2026-02-02T00:00:00Z\"}");
         }
-        if (path.find("getAlbumList2") != std::string::npos) {
+        if (path.contains("getAlbumList2")) {
             return Ok(",\"albumList2\":{\"album\":[{\"id\":\"al9\",\"name\":\"Nine\",\"artist\":\"Niner\",\"artistId\":\"ar9\",\"songCount\":1}]}");
         }
-        if (path.find("search3") != std::string::npos) {
+        if (path.contains("search3")) {
             return Ok(",\"searchResult3\":{\"song\":[{\"id\":\"t9\",\"title\":\"Ninth\",\"album\":\"Nine\",\"albumId\":\"al9\",\"artist\":\"Niner\",\"duration\":9}]}");
         }
         return Ok("");
@@ -319,6 +358,90 @@ void TestRefreshFailures() {
     const auto again = FetchLibraryIndex(client, index.get(), false, &error);
     Expect(again && again->tracks.size() == 1 && healthy.Requests() - requestsForFull == 3,
         "an unchanged library is refreshed with three requests (scan status, playlists, favorites)");
+}
+
+// `aimp_subsonic_logic_tests bench`: how long the things AIMP waits for take with a library of
+// 20 000 tracks, 2 000 albums and 500 artists. Median of seven runs, in milliseconds.
+template <typename Action>
+double MedianMs(Action action) {
+    std::vector<double> runs;
+    for (int i = 0; i < 7; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        action();
+        runs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+    std::sort(runs.begin(), runs.end());
+    return runs[runs.size() / 2];
+}
+
+int Bench() {
+    const wchar_t* genres[] = { L"Rock", L"Jazz", L"Электроника", L"Classical", L"Hip-Hop", L"Folk", L"Metal", L"Ambient" };
+    LibraryIndex fetched; // in server order, as a refresh gets it
+    PlaylistInfo playlist;
+    playlist.id = L"pl1";
+    playlist.name = L"Mix";
+    for (int a = 0; a < 2000; ++a) {
+        const std::wstring artist = (a % 7 ? L"The Artist Number " : L"Исполнитель номер ") + std::to_wstring(a * 7919 % 500);
+        AlbumInfo album = Album((L"al-0123456789abcdef-" + std::to_wstring(a)).c_str(), (L"Album of Songs " + std::to_wstring(a * 31 % 2000)).c_str(),
+            (L"ar-0123456789abcdef-" + std::to_wstring(a * 7919 % 500)).c_str(), artist.c_str(), 1960 + a % 60, L"2024-05-06T07:08:09.123456Z");
+        album.coverArt = L"al-" + album.id + L"_65f0a1b2";
+        for (int t = 0; t < 10; ++t) {
+            const int n = a * 10 + t;
+            TrackInfo track = Track((L"tr-0123456789abcdef-" + std::to_wstring(n * 7 % 20000)).c_str(),
+                ((n % 5 ? L"Love Song Take " : L"Песня о любви, дубль ") + std::to_wstring(n)).c_str(), album.id.c_str(), t + 1, genres[a % 8]);
+            track.album = album.name;
+            track.artist = track.albumArtist = artist;
+            track.artistId = album.artistId;
+            track.coverArt = L"mf-" + track.id + L"_65f0a1b2";
+            track.created = album.created;
+            track.year = album.year;
+            track.bitRate = 912;
+            track.size = 31234567;
+            if (n % 40 == 0) fetched.starredIds.push_back(track.id);
+            if (n % 97 == 0) playlist.songIds.push_back(track.id);
+            fetched.tracks.push_back(std::move(track));
+        }
+        fetched.albums.push_back(std::move(album));
+    }
+    fetched.playlists = { playlist };
+    fetched.lastScan = L"2026-01-01T00:00:00Z";
+    fetched.serverTrackCount = 20000;
+
+    LibraryIndex index;
+    std::cout << "finalize a fetched library   " << MedianMs([&] { index = fetched; index.Finalize(); }) << " ms\n";
+    std::string json;
+    std::cout << "write the cache text         " << MedianMs([&] { json = index.ToJson(); }) << " ms\n";
+
+    const auto path = DataDirectory() / L"cache" / L"metadata" / L"bench.json";
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << json;
+    LibraryStore store;
+    std::cout << "load the index from cache    " << MedianMs([&] { store.Load(L"bench"); }) << " ms (" << json.size() / 1024 << " KB)\n";
+    std::filesystem::remove(path);
+    const LibraryIndexPtr loaded = store.Get();
+    Expect(loaded->tracks.size() == 20000 && loaded->albums.size() == 2000 && loaded->artists.size() == 500 &&
+        loaded->ToJson() == json, "the benchmark library survives the cache");
+
+    SubsonicConfig config;
+    config.serverUrl = L"https://music.example.com";
+    config.username = L"listener";
+    config.password = L"not-a-real-password";
+    const SubsonicClient client(config);
+    size_t length = 0;
+    std::cout << "all rows with stream URLs    " << MedianMs([&] {
+        for (const TrackInfo* track : loaded->NodeTracks(NodeToken::Tracks)) {
+            length += client.BuildStreamUrl(track->id).size();
+        }
+    }) << " ms\n";
+    size_t found = 0;
+    std::cout << "search the whole library     " << MedianMs([&] {
+        found = loaded->Search(loaded->NodeTracks(NodeToken::Tracks), L"любви 77").size();
+    }) << " ms (" << found << " found)\n";
+    std::cout << "one artist's rows            " << MedianMs([&] {
+        found = loaded->NodeTracks(L"artist:ar-0123456789abcdef-7").size();
+    }) << " ms (" << found << " rows)\n";
+    Expect(length > 0 && found > 0, "the benchmark queries find something");
+    return g_failures == 0 ? 0 : 1;
 }
 
 } // namespace
@@ -339,16 +462,148 @@ void TestWorkerSurvivesThrowingJobs() {
     Expect(done == 1, "the worker runs the next job after one that threw");
 }
 
-int main() {
+// GitHub's answer to GET /repos/{owner}/{repo}/releases/latest, shortened by hand: the fields are
+// in GitHub's order, and "name" and "html_url" also occur inside "author" and "uploader".
+const char kLatestRelease[] = R"json({
+  "url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/releases/1",
+  "html_url": "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/tag/v2.0.10",
+  "id": 1,
+  "author": { "login": "kmnkv1", "id": 2, "html_url": "https://github.com/kmnkv1", "type": "User" },
+  "tag_name": "v2.0.10",
+  "target_commitish": "main",
+  "name": "v2.0.10",
+  "draft": false,
+  "prerelease": false,
+  "assets": [
+    {
+      "url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/releases/assets/11",
+      "id": 11,
+      "name": "aimp_subsonic-v2.0.10-x64.zip",
+      "uploader": { "login": "github-actions[bot]", "id": 3, "type": "Bot" },
+      "content_type": "application/zip",
+      "state": "uploaded",
+      "size": 300000,
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "browser_download_url": "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/aimp_subsonic-v2.0.10-x64.zip"
+    },
+    {
+      "url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/releases/assets/12",
+      "id": 12,
+      "name": "aimp_subsonic-v2.0.10.aimppack",
+      "uploader": { "login": "github-actions[bot]", "id": 3, "type": "Bot" },
+      "content_type": "application/octet-stream",
+      "state": "uploaded",
+      "size": 600000,
+      "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+      "browser_download_url": "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/aimp_subsonic-v2.0.10.aimppack"
+    }
+  ],
+  "tarball_url": "https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/tarball/v2.0.10",
+  "body": "notes"
+})json";
+
+std::string Replaced(std::string text, const std::string& what, const std::string& with) {
+    text.replace(text.find(what), what.size(), with);
+    return text;
+}
+
+void TestUpdater() {
+    const auto version = [](const wchar_t* text) { return ParseVersion(text); };
+    Expect(version(L"v2.0.10") > version(L"2.0.9") && version(L"2.1.0") > version(L"2.0.99") && version(L"3.0.0") > version(L"2.9.9"),
+        "versions compare by number, not as text");
+    Expect(version(L"v2.0.1") == version(L"2.0.1") && version(L"2.0.1").has_value(), "a leading v does not matter");
+    for (const wchar_t* bad : {L"", L"v", L"2.0", L"2.0.1.5", L"2.0.x", L"2.0.1-beta", L"2..1", L" 2.0.1", L"2.0.1 ", L"2.0.1234567"}) {
+        Expect(!version(bad), "what is not X.Y.Z is not a version");
+    }
+
+    const auto release = ParseLatestRelease(kLatestRelease);
+    Expect(release && release->version == L"2.0.10", "the version comes from the release tag");
+    Expect(release && release->packageUrl == L"https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/aimp_subsonic-v2.0.10.aimppack",
+        "the package is the .aimppack asset, not a zip");
+    Expect(release && release->sha256 == L"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "the digest is read as lower-case hex");
+    Expect(!ParseLatestRelease("{\"message\":\"API rate limit exceeded\"}") && !ParseLatestRelease("<html>") && !ParseLatestRelease(""),
+        "an answer without a release is not one");
+    const auto zipsOnly = ParseLatestRelease(Replaced(kLatestRelease, ".aimppack\",", ".pack\","));
+    Expect(zipsOnly && zipsOnly->packageUrl.empty(), "a release without an .aimppack has nothing to install");
+    const auto otherRepository = ParseLatestRelease(Replaced(kLatestRelease, "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/aimp_subsonic-v2.0.10.aimppack", "https://github.com/someone/else/releases/download/v2.0.10/aimp_subsonic-v2.0.10.aimppack"));
+    Expect(otherRepository && otherRepository->packageUrl.empty(), "a package of another repository is not offered");
+    const auto zip = ParseLatestRelease(kLatestRelease, "aimp_subsonic-v2.0.10-x64.zip");
+    Expect(zip && zip->packageUrl.ends_with(L"-x64.zip") && zip->sha256 == std::wstring(64, L'1'), "another asset can be named");
+    Expect(!ParseVersion(L"2.0.\x0663") && !ParseVersion(L"\xFF12.0.1"), "digits of other scripts are not digits");
+    const auto oddDigits = ParseLatestRelease(Replaced(kLatestRelease, "sha256:BA78", "sha256:\xD9\xA3\xD9\xA3"));
+    Expect(oddDigits && oddDigits->sha256.empty(), "a digest is ASCII hex only");
+    const auto elsewhere = ParseLatestRelease(Replaced(kLatestRelease, "https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/aimp_subsonic-v2.0.10.aimppack", "https://example.com/aimp_subsonic-v2.0.10.aimppack"));
+    Expect(elsewhere && elsewhere->packageUrl.empty(), "a package outside GitHub is not offered");
+    for (const char* digest : {"sha256:abc", "md5:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad00000", "sha256:zz7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}) {
+        const auto odd = ParseLatestRelease(Replaced(kLatestRelease, "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD", digest));
+        Expect(odd && !odd->packageUrl.empty() && odd->sha256.empty(), "a digest that is not SHA-256 is no digest");
+    }
+
+    Expect(Sha256Hex("abc") == L"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 of a known text");
+    Expect(release && MatchesDigest("abc", release->sha256), "a package with the published digest is accepted");
+    Expect(release && !MatchesDigest("abd", release->sha256) && !MatchesDigest("", release->sha256), "a changed package is refused");
+    Expect(!MatchesDigest("abc", L""), "a package without a published digest is refused");
+
+    for (const wchar_t* good : {L"https://api.github.com/repos/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest",
+             L"https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/download/v2.0.10/a.aimppack",
+             L"https://objects.githubusercontent.com/github-production-release-asset/1/2?X-Amz-Signature=3",
+             L"https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r",
+             L"https://GitHub.com/x"}) {
+        Expect(IsGitHubUrl(good), "GitHub's own hosts are allowed");
+    }
+    for (const wchar_t* bad : {L"http://github.com/x", L"https://github.com.example.com/x", L"https://example.com/github.com/x",
+             L"https://notgithub.com/x", L"https://evil.githubusercontent.com/x", L"https://raw.githubusercontent.com/x",
+             L"https://github.com:8443/x", L"https://github.com@example.com/x", L"https://user:pw@github.com/x",
+             L"ftp://github.com/x", L"file:///C:/x.aimppack", L"//github.com/x", L"/x", L""}) {
+        Expect(!IsGitHubUrl(bad), "anything but https to GitHub's hosts is refused");
+    }
+}
+
+// By hand only, never from ctest or CI: the updater's real path against GitHub. Asks for the latest
+// release, downloads the asset named on the command line through the redirects, the host allow-list,
+// the size cap and the digest check, and leaves it in the temporary folder. Nothing is opened.
+int UpdaterLive(const std::string& assetName) {
+    std::error_code ec;
+    const auto log = DataDirectory() / L"aimp_subsonic.log";
+    std::filesystem::remove(log, ec);
+    SetDebugLoggingEnabled(true);
+    L10n::SetLanguage(L10n::Lang::En);
+    Updater updater;
+    const auto latest = updater.Latest(assetName);
+    if (!latest) {
+        std::wcout << L"check failed: " << latest.error() << L"\n";
+        return 1;
+    }
+    std::wcout << L"latest " << latest->version << L"\nasset  " << latest->packageUrl << L"\nsha256 " << latest->sha256 << L"\n";
+    const auto file = updater.Download(*latest);
+    std::cout << ReadFile(log); // every address asked, signatures redacted
+    if (!file) {
+        std::wcout << L"download failed: " << file.error() << L"\n";
+        return 1;
+    }
+    std::wcout << L"verified " << std::filesystem::file_size(*file, ec) << L" bytes: " << file->wstring() << L"\n";
+    return 0;
+}
+
+int main(int argc, char* argv[]) {
+    if (argc > 1 && std::string(argv[1]) == "bench") {
+        return Bench();
+    }
+    if (argc > 2 && std::string(argv[1]) == "updater-live") {
+        return UpdaterLive(argv[2]);
+    }
     TestIndex(*SampleIndex());
     TestIndexJson();
+    TestStore();
     TestPlaybackTracker();
     TestSongId();
+    TestStreamUrl();
     TestLanguage();
     TestRefreshFailures();
     TestWorkerSurvivesThrowingJobs();
+    TestUpdater();
     if (g_failures == 0) {
         std::cout << "logic tests passed\n";
     }
-    return g_failures == 0 ? 0 : 1;
+    return (g_failures == 0 ? 0 : 1) | JsonTests() | SecurityTests();
 }
