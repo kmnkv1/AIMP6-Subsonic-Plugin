@@ -107,6 +107,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -124,6 +125,6 @@ jobs:
           cp artifacts/aimp_subsonic-x86/aimp_subsonic/aimp_subsonic.dll pack/aimp_subsonic/
           cp artifacts/aimp_subsonic-x64/aimp_subsonic/aimp_subsonic.dll pack/aimp_subsonic/x64/
           (cd pack && zip -r -D "../aimp_subsonic-${GITHUB_REF_NAME}.aimppack" aimp_subsonic) # -D: files only, no folder entries
-          gh release create "$GITHUB_REF_NAME" aimp_subsonic-"${GITHUB_REF_NAME}".aimppack \
-            aimp_subsonic-"${GITHUB_REF_NAME}"-x64.zip aimp_subsonic-"${GITHUB_REF_NAME}"-x86.zip \
-            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "$GITHUB_REF_NAME"
+          files="aimp_subsonic-${GITHUB_REF_NAME}.aimppack aimp_subsonic-${GITHUB_REF_NAME}-x64.zip aimp_subsonic-${GITHUB_REF_NAME}-x86.zip"
+          bash .github/release-notes.sh "$GITHUB_REF_NAME" $files > notes.md
+          gh release create "$GITHUB_REF_NAME" $files --repo "$GITHUB_REPOSITORY" --draft --notes-file notes.md --title "$GITHUB_REF_NAME"

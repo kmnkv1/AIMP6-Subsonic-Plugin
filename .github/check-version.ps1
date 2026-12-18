@@ -10,7 +10,7 @@ $parts = foreach ($name in 'MAJOR', 'MINOR', 'PATCH') {
 }
 $version = $parts -join '.'
 $entry = (Get-Content (Join-Path $root 'CHANGELOG.md')) -match '^## ' | Select-Object -First 1
-if ($entry -notmatch "^## $([regex]::Escape($version))(\s|$)") {
+if ($entry -notmatch "^## \[?$([regex]::Escape($version))\]?(\s|$)") {
     throw "CHANGELOG.md starts with '$entry', src/Version.h says $version"
 }
 if ($Tag -and $Tag -ne "v$version") {
