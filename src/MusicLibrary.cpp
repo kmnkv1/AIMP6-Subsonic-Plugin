@@ -487,9 +487,13 @@ void SubsonicMusicLibraryStorage::SelectBuiltInTree() {
     if (const auto presets = As<IAIMPMLGroupingPresets>(storage.Get(), IID_IAIMPMLGroupingPresets)) {
         for (int i = presets->GetCount() - 1; i >= 0; --i) {
             ComPtr<IAIMPMLGroupingPreset> preset;
-            if (SUCCEEDED(presets->Get(i, IID_IAIMPMLGroupingPreset, &preset)) && preset &&
-                PropertyString(preset.Get(), AIMPML_GROUPINGPRESET_PROPID_ID) != kGroupingPresetId &&
-                SUCCEEDED(presets->Delete(i))) {
+            if (FAILED(presets->Get(i, IID_IAIMPMLGroupingPreset, &preset)) || !preset) {
+                continue;
+            }
+            // AIMP 5 returns an empty id even for our built-in preset: deleting it removes the
+            // built-in tree and AIMP 5 then crashes saving the storage config on exit.
+            const auto id = PropertyString(preset.Get(), AIMPML_GROUPINGPRESET_PROPID_ID);
+            if (!id.empty() && id != kGroupingPresetId && SUCCEEDED(presets->Delete(i))) {
                 ++removed;
             }
         }

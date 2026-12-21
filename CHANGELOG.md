@@ -2,6 +2,14 @@
 
 Every release of the plugin, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.3] - 2026-12-21
+
+AIMP 5.40 support.
+
+### Added
+
+- **AIMP 5.40 is supported again**, next to AIMP 6. Library, playback, covers, settings and updates work the same in both.
+
 ## [2.0.2] - 2026-12-18
 
 One-click install, updates from inside the plugin, faster start-up.
@@ -109,6 +117,7 @@ Changes made in the upstream forks before this one; AIMP 5.
 - Windows DPAPI-protected password storage for AIMP settings, with `subsonic.local.json` kept only as an optional development fallback.
 - Diagnostic redaction for Subsonic auth query values and common secret fields before writing logs.
 
+[2.0.3]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/tag/v2.0.0

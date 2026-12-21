@@ -14,7 +14,7 @@ $section
 ## Install
 
 > [!IMPORTANT]
-> AIMP 6 only.
+> AIMP 5.40 or AIMP 6.
 
 - **New install:** download \`aimp_subsonic-$tag.aimppack\` below and open it (double-click, or drop it on AIMP). AIMP installs the plugin for 32-bit and 64-bit alike and offers to restart.
 - **Update:** from 2.0.2 on, the plugin offers new versions itself: \`Utilities → Subsonic → Install update\`. Older versions: open the package as above; settings and the password are kept.

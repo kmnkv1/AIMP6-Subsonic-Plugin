@@ -21,7 +21,7 @@ using L10n::Tr;
 namespace {
 
 constexpr std::chrono::minutes kAutoRefreshInterval{10};
-constexpr int kMinAimpVersionId = 6000; // XYYZ, i.e. 6.00.0
+constexpr int kMinAimpVersionId = 5400; // XYYZ, i.e. 5.40.0
 
 class LambdaTask final : public ComObject<IAIMPTask> {
 public:
@@ -155,7 +155,7 @@ HRESULT WINAPI AimpSubsonicPlugin::Initialize(IAIMPCore* Core) try {
     if (!Core) {
         return E_POINTER;
     }
-    // Built against the 6.00 SDK and only ever run on AIMP 6: an older player gets a clean refusal.
+    // The 6.00 SDK is binary-compatible with AIMP 5.40 for everything used here; older players get a clean refusal.
     const auto version = As<IAIMPServiceVersionInfo>(Core, IID_IAIMPServiceVersionInfo);
     if (!version || version->GetVersionID() < kMinAimpVersionId) {
         return E_FAIL;

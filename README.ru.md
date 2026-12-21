@@ -2,12 +2,12 @@
 
 # AIMP Subsonic
 
-**Медиатека Navidrome или Subsonic прямо в AIMP 6: просматривайте, ищите и слушайте музыку с сервера, как будто она лежит на диске.**
+**Медиатека Navidrome или Subsonic прямо в AIMP: просматривайте, ищите и слушайте музыку с сервера, как будто она лежит на диске.**
 
 [![Последний релиз](https://img.shields.io/github/v/release/kmnkv1/AIMP6-Subsonic-Plugin?style=flat-square&label=release&color=e8862a)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest)
 [![Загрузки](https://img.shields.io/github/downloads/kmnkv1/AIMP6-Subsonic-Plugin/total?style=flat-square&color=e8862a)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases)
 [![Сборка](https://img.shields.io/github/actions/workflow/status/kmnkv1/AIMP6-Subsonic-Plugin/build.yml?branch=main&style=flat-square&label=build)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/actions/workflows/build.yml)
-![AIMP 6](https://img.shields.io/badge/AIMP-6.00+-e8862a?style=flat-square)
+![AIMP 5.40+](https://img.shields.io/badge/AIMP-5.40%20%7C%206-e8862a?style=flat-square)
 ![Windows x64 | x86](https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078d4?style=flat-square)
 
 [English](README.md) · **Русский**
@@ -21,7 +21,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Только для AIMP 6.** Плагин собран с SDK AIMP 6.00 и в AIMP 5 и более старых версиях не загружается. Для AIMP 5 используйте [исходные проекты](#благодарности).
+> **AIMP 5.40 или AIMP 6.** В более старых версиях AIMP плагин не загружается.
 
 ## Возможности
 
@@ -41,7 +41,7 @@
 ## Установка
 
 > [!TIP]
-> Нужны AIMP 6 (64- или 32-битный) и сервер [Navidrome](https://www.navidrome.org) или другой сервер с Subsonic API.
+> Нужен AIMP 6 или AIMP 5.40 (64- или 32-битный) и сервер [Navidrome](https://www.navidrome.org) или другой сервер с Subsonic API.
 
 **1. Скачайте** [`aimp_subsonic-vX.Y.Z.aimppack`](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest) из последнего релиза.
 
@@ -66,7 +66,7 @@
 <details>
 <summary><b>Переход с версии 1.x</b></summary>
 
-Установите 2.x поверх. Настройки и сохранённый пароль остаются. Старый кэш рядом с DLL один раз копируется в новую папку данных, а группировка, сохранённая версией 1.x в фонотеке, заменяется встроенным деревом. Если 1.x лежала в `AIMP\Plugins`, а новая версия встала в папку профиля, AIMP загружает копию из профиля; старую папку можно удалить.
+Установите 2.x поверх. Настройки и сохранённый пароль остаются. Старый кэш рядом с DLL один раз копируется в новую папку данных, а в AIMP 6 группировка, сохранённая версией 1.x в фонотеке, заменяется встроенным деревом (в AIMP 5.40 она остаётся в списке группировок, её можно удалить там). Если 1.x лежала в `AIMP\Plugins`, а новая версия встала в папку профиля, AIMP загружает копию из профиля; старую папку можно удалить.
 
 </details>
 
@@ -143,7 +143,7 @@
 ## Известные ограничения
 
 - Страница настроек следует масштабу интерфейса AIMP, но не отдельной настройке размера текста.
-- Проверено с AIMP 6.00 x64 и Navidrome 0.65. Сборка x86 проходит те же тесты, но в работающем AIMP не проверялась. Сборки для ARM (arm64ec) нет.
+- Проверено с AIMP 6.00 x64, AIMP 5.40 x64 и Navidrome 0.65. Сборка x86 проходит те же тесты, но в работающем AIMP не проверялась. Сборки для ARM (arm64ec) нет.
 
 ## Сборка из исходников
 
@@ -172,7 +172,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Благодарности
 
-Форк этих проектов, переработанный для AIMP 6:
+Форк этих проектов, переработанный для AIMP 6 и 5.40:
 
 - [the-real-ycamblu/AIMP-Subsonic-Plugin](https://github.com/the-real-ycamblu/AIMP-Subsonic-Plugin)
 - [my-world-only-me/AIMP-Subsonic-Plugin](https://github.com/my-world-only-me/AIMP-Subsonic-Plugin)

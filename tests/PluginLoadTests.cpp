@@ -7,7 +7,7 @@
 namespace {
 
 // A player that offers no services at all, which is how the plugin sees
-// anything that is not AIMP 6: there is no version service to ask.
+// anything older than AIMP 5.40: there is no version service to ask.
 struct UnknownPlayer final : IAIMPCore {
     HRESULT WINAPI QueryInterface(REFIID, void** object) override { *object = nullptr; return E_NOINTERFACE; }
     ULONG WINAPI AddRef() override { return 1; }
@@ -52,7 +52,7 @@ int wmain(int argc, wchar_t* argv[]) {
     header->Release();
     FreeLibrary(plugin);
     if (!refused) {
-        std::cerr << "Plugin did not refuse a player that is not AIMP 6.\n";
+        std::cerr << "Plugin did not refuse a player older than AIMP 5.40.\n";
         return 1;
     }
 
