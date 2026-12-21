@@ -2,6 +2,19 @@
 
 Every release of the plugin, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.4] - 2026-12-21
+
+Quick search in AIMP 5.40, and OR filters from other plugins.
+
+### Fixed
+
+- **Quick search in AIMP 5.40** (the search box under the Music Library table) now filters Subsonic tracks; before, it showed the whole library whatever you typed. AIMP 5.40 hands the search text over differently from AIMP 6.
+- **Filters joined by OR** are honoured: a request such as "Title contains X or Artist contains X" (from other plugins, for example AIMP MCP) used to be treated as AND and found nothing.
+
+### Changed
+
+- The plugin's description on AIMP's Plugins page is in English, like AIMP's own plugins: AIMP asks for it before it knows the interface language.
+
 ## [2.0.3] - 2026-12-21
 
 AIMP 5.40 support.
@@ -117,6 +130,7 @@ Changes made in the upstream forks before this one; AIMP 5.
 - Windows DPAPI-protected password storage for AIMP settings, with `subsonic.local.json` kept only as an optional development fallback.
 - Diagnostic redaction for Subsonic auth query values and common secret fields before writing logs.
 
+[2.0.4]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.0...v2.0.1

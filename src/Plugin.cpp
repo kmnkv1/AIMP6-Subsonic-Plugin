@@ -135,13 +135,11 @@ TChar* WINAPI AimpSubsonicPlugin::InfoGet(int Index) {
         return const_cast<TChar*>(L"AIMP Subsonic " AIMP_SUBSONIC_VERSION);
     case AIMP_PLUGIN_INFO_AUTHOR:
         return const_cast<TChar*>(L"Astra");
+    // English only, like AIMP's own plugins: AIMP asks before Initialize, when the UI language is not known yet.
     case AIMP_PLUGIN_INFO_SHORT_DESCRIPTION:
-        return const_cast<TChar*>(Tr(L"Navidrome / Subsonic library inside AIMP.",
-            L"Медиатека Navidrome / Subsonic в AIMP.", L"在 AIMP 中使用 Navidrome / Subsonic 音乐库。"));
+        return const_cast<TChar*>(L"Navidrome / Subsonic library inside AIMP.");
     case AIMP_PLUGIN_INFO_FULL_DESCRIPTION:
-        return const_cast<TChar*>(Tr(L"Browse, search and stream a Navidrome or other Subsonic-compatible server from the Music Library.",
-            L"Просмотр, поиск и воспроизведение с сервера Navidrome или другого Subsonic-совместимого сервера прямо из фонотеки.",
-            L"在音乐库中浏览、搜索并播放 Navidrome 或其他 Subsonic 兼容服务器上的音乐。"));
+        return const_cast<TChar*>(L"Browse, search and stream a Navidrome or other Subsonic-compatible server from the Music Library.");
     default:
         return const_cast<TChar*>(L"");
     }

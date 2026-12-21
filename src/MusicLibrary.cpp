@@ -133,9 +133,20 @@ std::wstring VariantToWString(const VARIANT& value) {
 // VARIANT**; code written to that declaration read the variant type tag as a pointer,
 // and AIMP 6, which returns an empty BSTR for an unset search string, made 1.0.0
 // fault inside every GetData call. The 6.00 header declares it correctly.
+// AIMP keeps the search string as an object: GetValueAsVariant gives VT_EMPTY for it,
+// so a text property is read as an IAIMPString when the variant is empty.
 std::wstring ReadVariantProperty(IAIMPPropertyList2* list, int propertyId) {
+    if (!list) {
+        return {};
+    }
     Variant value;
-    return list && SUCCEEDED(list->GetValueAsVariant(propertyId, &value)) ? VariantToWString(value) : std::wstring();
+    if (SUCCEEDED(list->GetValueAsVariant(propertyId, &value))) {
+        if (std::wstring text = VariantToWString(value); !text.empty()) {
+            return text;
+        }
+    }
+    ComPtr<IAIMPString> text;
+    return SUCCEEDED(list->GetValueAsObject(propertyId, IID_IAIMPString, &text)) && text ? FromAimpString(text.Get()) : std::wstring();
 }
 
 const wchar_t* OperationName(int operation) {
@@ -153,23 +164,33 @@ struct FieldCondition {
     std::vector<std::wstring> anyOf; // IAIMPMLDataFieldFilterByArray
 };
 
-// What AIMP asks for, flattened. AIMP combines the tree selection, the column
-// filters and the quick search with AND, which is the only combination kept here.
+// A filter group as AIMP sends it: conditions and nested groups joined by AND or OR
+// (another plugin may ask for Title OR Artist containing a word, for one).
+struct ConditionGroup {
+    int operation{AIMPML_FILTERGROUP_OPERATION_AND};
+    std::vector<FieldCondition> conditions;
+    std::vector<ConditionGroup> groups;
+};
+
+// What AIMP asks for: the tree node, the search string and the filter tree.
 struct Query {
     std::wstring node;
     std::wstring search;
-    std::vector<FieldCondition> conditions;
+    ConditionGroup filter;
 };
 
-void CollectConditions(IAIMPMLDataFilterGroup* group, Query& query) {
+void CollectConditions(IAIMPMLDataFilterGroup* group, Query& query, ConditionGroup& into) {
     if (!group) {
         return;
+    }
+    if (FAILED(group->GetValueAsInt32(AIMPML_FILTERGROUP_OPERATION, &into.operation))) {
+        into.operation = AIMPML_FILTERGROUP_OPERATION_AND;
     }
     const int count = group->GetChildCount();
     for (int i = 0; i < count; ++i) {
         ComPtr<IAIMPMLDataFilterGroup> child;
         if (SUCCEEDED(group->GetChild(i, IID_IAIMPMLDataFilterGroup, &child)) && child) {
-            CollectConditions(child.Get(), query);
+            CollectConditions(child.Get(), query, into.groups.emplace_back());
             continue;
         }
 
@@ -201,7 +222,7 @@ void CollectConditions(IAIMPMLDataFilterGroup* group, Query& query) {
         if (condition.field == Field::Node) {
             query.node = condition.value1;
         } else if (condition.field != Field::Unknown) {
-            query.conditions.push_back(std::move(condition));
+            into.conditions.push_back(std::move(condition));
         }
     }
 }
@@ -258,17 +279,40 @@ bool Matches(const TrackInfo& track, const FieldCondition& condition) {
     }
 }
 
-std::wstring DescribeQuery(const Query& query) {
-    std::wstring text = L"node='" + query.node + L"', search='" + query.search + L"'";
-    for (const auto& condition : query.conditions) {
-        text += L", " + condition.fieldName + L" ";
+// An empty group, or one made only of fields this library does not have, hides nothing.
+bool Matches(const TrackInfo& track, const ConditionGroup& group) {
+    if (group.conditions.empty() && group.groups.empty()) {
+        return true;
+    }
+    const bool any = group.operation == AIMPML_FILTERGROUP_OPERATION_OR || group.operation == AIMPML_FILTERGROUP_OPERATION_NOTOR;
+    const auto test = [&](const auto& item) { return Matches(track, item); };
+    const bool result = any
+        ? std::ranges::any_of(group.conditions, test) || std::ranges::any_of(group.groups, test)
+        : std::ranges::all_of(group.conditions, test) && std::ranges::all_of(group.groups, test);
+    return group.operation == AIMPML_FILTERGROUP_OPERATION_NOTOR || group.operation == AIMPML_FILTERGROUP_OPERATION_NOTAND
+        ? !result : result;
+}
+
+std::wstring DescribeGroup(const ConditionGroup& group) {
+    static const wchar_t* names[] = { L" or ", L" and ", L" nor ", L" nand " };
+    const int op = group.operation >= 0 && group.operation < 4 ? group.operation : AIMPML_FILTERGROUP_OPERATION_AND;
+    std::wstring text;
+    for (const auto& condition : group.conditions) {
+        text += (text.empty() ? L"" : names[op]) + condition.fieldName + L" ";
         if (condition.operation < 0) {
             text += L"in(" + std::to_wstring(condition.anyOf.size()) + L")";
         } else {
             text += std::wstring(OperationName(condition.operation)) + L" '" + condition.value1 + L"'";
         }
     }
+    for (const auto& child : group.groups) {
+        text += (text.empty() ? L"" : names[op]) + (L"(" + DescribeGroup(child) + L")");
+    }
     return text;
+}
+
+std::wstring DescribeQuery(const Query& query) {
+    return L"node='" + query.node + L"', search='" + query.search + L"', filter=" + DescribeGroup(query.filter);
 }
 
 const wchar_t* RootCaption(const std::wstring& token) {
@@ -682,16 +726,14 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
 
     Query query;
     query.search = ReadVariantProperty(Filter, AIMPML_FILTER_SEARCHSTRING);
-    CollectConditions(Filter, query);
+    CollectConditions(Filter, query, query.filter);
 
     const LibraryIndexPtr index = store_->Get();
     const std::shared_ptr<SubsonicClient> client = Client();
 
     // With nothing selected the table shows the whole library, so search works everywhere.
     auto rows = index->Search(index->NodeTracks(query.node.empty() ? NodeToken::Tracks : query.node), query.search);
-    for (const auto& condition : query.conditions) {
-        std::erase_if(rows, [&](const TrackInfo* track) { return !Matches(*track, condition); });
-    }
+    std::erase_if(rows, [&](const TrackInfo* track) { return !Matches(*track, query.filter); });
 
     const size_t rowCount = rows.size();
     const bool distinctValues = fields.size() == 1 && fields[0] != Field::Id && fields[0] != Field::FileName;
