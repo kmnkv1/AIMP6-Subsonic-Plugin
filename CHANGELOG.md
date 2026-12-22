@@ -5,42 +5,39 @@
 
 ## [2.1.0] - 2026-12-22
 
-Тексты песен, оценки, общая очередь с телефоном и плейлисты, которые переживают смену пароля и сервера.
+### Добавилось
 
-### Добавлено
+- **Тексты песен.** Если на сервере есть текст песни, он открывается прямо в AIMP. Текст с метками времени идёт вместе с музыкой.
+- **Оценки.** Поставьте треку или целому альбому звёзды в AIMP, и они сохранятся на сервере. Оценки, поставленные в других плеерах, видны в фонотеке.
+- **Общая очередь с телефоном.** Начали слушать на телефоне – продолжите в AIMP с той же секунды. И наоборот. Телефонный плеер тоже должен уметь хранить очередь на сервере.
+- **История прослушиваний.** В фонотеке видно, сколько раз и когда вы слушали трек.
+- **ReplayGain.** Треки и альбомы звучат с одинаковой громкостью, если на сервере есть эти данные.
 
-- **Тексты песен** с сервера открываются в AIMP, построчно по времени, если сервер хранит их с метками.
-- **Оценки из AIMP** сохраняются на сервере: поставьте звёзды одному треку или сразу всему альбому.
-- **Общая очередь:** «Продолжить с другого устройства» берёт очередь с сервера и продолжает с той же секунды, «Передать очередь на сервер» отдаёт её телефону или другому плееру.
-- **Постоянные адреса треков** `subsonic://…`: плейлисты продолжают играть после смены пароля, адреса сервера или формата потока. Плейлисты прошлых версий играют тоже, а импортированные с сервера сами переходят на новые адреса.
-- **Прослушивания без связи** записываются и отправляются, когда сервер снова доступен, со временем, когда вы слушали, – даже если AIMP успели закрыть.
-- **Колонки «Количество воспроизведений» и «Последнее воспроизведение»** в фонотеке; раз в сутки они и оценки обновляются с сервера.
-- **ReplayGain** с сервера: громкость альбомов и треков выравнивается средствами AIMP.
-- Серверные плейлисты с одинаковыми именами получают каждый свой плейлист в AIMP.
+### Улучшилось
 
-### Изменено
-
-- Обложки с сервера показываются в плеере при любых настройках поиска обложек в AIMP и загружаются быстрее: в размере, который нужен экрану.
-- Ответы сервера передаются сжатыми: медиатека загружается быстрее.
-- В плейлистах хранятся только адреса треков, без данных для входа.
-- Документация начинается с русского языка. Плагин проверен и в 32-битном AIMP 5.40.
+- **Плейлисты не ломаются.** Они продолжают играть после смены пароля, адреса сервера или формата потока.
+- **Прослушивания не теряются.** Если сервер недоступен, плагин запомнит их и отправит позже, даже если AIMP успели закрыть.
+- **Обложки** видны в плеере при любых настройках AIMP и загружаются быстрее.
+- **Медиатека** загружается с сервера быстрее: данные передаются сжатыми.
+- **Безопаснее.** В плейлистах больше нет данных для входа на сервер.
 
 ### English
 
-Lyrics, ratings, one queue with your phone, and playlists that outlive a new password or server address.
+**Added**
 
-- Added **lyrics** from the server, line by line in time if the server has them timed.
-- Added **ratings from AIMP**, saved on the server: rate one track or a whole album at once.
-- Added a **shared queue:** `Continue from another device` takes the server's queue and goes on from the same second, `Hand the queue over to the server` gives it to your phone or another player.
-- Added **lasting track addresses**, `subsonic://…`: playlists go on playing after a new password, server address or stream format. Playlists of earlier versions play too, and those imported from the server move to the new addresses by themselves.
-- Added **plays without a connection:** they are written down and sent once the server is back, with the time you listened, even if AIMP was closed meanwhile.
-- Added the **Playback count and Last playback columns** to the Music Library; they and the ratings are brought up to date once a day.
-- Added **ReplayGain** from the server: AIMP evens out the volume of albums and tracks.
-- Server playlists that share a name each get an AIMP playlist of their own.
-- The server's covers show in the player whatever AIMP's cover search settings are, and load faster, in the size a screen needs.
-- The server's answers travel compressed: the library loads faster.
-- Playlists hold track addresses only, no login data.
-- The documentation starts in Russian. The plugin is also tested in 32-bit AIMP 5.40.
+- **Lyrics.** If the server has the lyrics of a song, they open right in AIMP. Lyrics with timestamps follow the music.
+- **Ratings.** Give a track or a whole album stars in AIMP, and they are saved on the server. Ratings given in other players show in the Music Library.
+- **A queue shared with your phone.** Start on the phone and go on in AIMP from the same second, or the other way round. The phone player has to be able to keep its queue on the server too.
+- **Listening history.** The Music Library shows how often and when you played a track.
+- **ReplayGain.** Tracks and albums play at an even volume if the server has this data.
+
+**Improved**
+
+- **Playlists keep working** after a new password, server address or stream format.
+- **No play gets lost.** While the server is out of reach, the plugin remembers your plays and sends them later, even if AIMP was closed meanwhile.
+- **Covers** show in the player whatever AIMP's settings are, and load faster.
+- **The library** loads from the server faster: the data travels compressed.
+- **Safer.** Playlists no longer hold login data for the server.
 
 ## [2.0.4] - 2026-12-21
 
