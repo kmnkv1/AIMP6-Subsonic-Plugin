@@ -4,6 +4,7 @@
 #include <atomic>
 #include <expected>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -16,6 +17,13 @@
 struct ScanStatus {
     std::wstring lastScan;
     int count{0};
+};
+
+// The play queue the server keeps for a user, shared by all of the user's players.
+struct PlayQueue {
+    std::vector<std::wstring> songIds;
+    std::wstring current;
+    long long positionMs{0};
 };
 
 // Blocking Subsonic REST client. Every call may take up to the configured
@@ -40,11 +48,17 @@ public:
     Result<std::vector<PlaylistInfo>> GetPlaylists() const;
     Result<std::vector<TrackInfo>> GetPlaylistTracks(const std::wstring& playlistId) const;
     Result<std::vector<TrackInfo>> SearchSongs(const std::wstring& query, int count, int offset) const;
-    bool Scrobble(const std::wstring& songId, bool submission) const;
+    void NowPlaying(const std::wstring& songId) const;
+    // Reports a play that happened `playedAt` milliseconds after 1970. False means worth another try later:
+    // the server is out of reach or does not accept the password. Any other refusal is final.
+    bool Scrobble(const std::wstring& songId, long long playedAt) const;
+    Result<void> SetRating(const std::wstring& songId, int rating) const;
+    Result<LyricsText> GetLyrics(const std::wstring& songId) const;
+    Result<PlayQueue> GetPlayQueue() const;
+    Result<void> SavePlayQueue(const PlayQueue& queue) const;
     bool DownloadCoverArt(const std::wstring& coverArtId, const std::filesystem::path& destination) const;
 
-    // Stable for a given server, user and password: the same track always maps
-    // to the same URL, so AIMP recognises it across restarts.
+    // What AIMP plays; holds the account's token, so it never goes into a playlist (see PlaylistBridge::TrackUri).
     std::wstring BuildStreamUrl(const std::wstring& id) const;
     std::wstring MetadataCacheKey() const;
     int LibraryPageSize() const;
@@ -74,6 +88,9 @@ private:
     mutable std::atomic<unsigned long long> offlineUntil_{0};
     std::atomic<bool> aborted_{false};
 };
+
+// The client in use, for AIMP's own threads as well as the plugin's; null until the server is configured.
+using ClientSlot = std::atomic<std::shared_ptr<SubsonicClient>>;
 
 // Where a person installs a release by hand.
 inline constexpr wchar_t kReleasePageUrl[] = L"https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest";

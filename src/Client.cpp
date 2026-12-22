@@ -5,6 +5,7 @@
 #include <cwchar>
 #include <fstream>
 #include <memory>
+#include <ranges>
 #include <utility>
 
 #include <windows.h>
@@ -25,6 +26,7 @@ constexpr int kConnectTimeoutMs = 4000;
 constexpr int kSendTimeoutMs = 15000;
 constexpr int kReceiveTimeoutMs = 30000;
 constexpr unsigned long long kOfflineBackoffMs = 15000;
+constexpr int kCoverSize = 800; // pixels: sharp in any AIMP window, a fraction of the original's bytes
 
 bool IsConnectFailure(DWORD error) {
     return error == ERROR_WINHTTP_CANNOT_CONNECT ||
@@ -57,6 +59,8 @@ SubsonicClient::SubsonicClient(SubsonicConfig config)
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (session_) {
         WinHttpSetTimeouts(session_, kResolveTimeoutMs, kConnectTimeoutMs, kSendTimeoutMs, kReceiveTimeoutMs);
+        DWORD compression = WINHTTP_DECOMPRESSION_FLAG_ALL;
+        WinHttpSetOption(session_, WINHTTP_OPTION_DECOMPRESSION, &compression, sizeof(compression));
     }
 }
 
@@ -263,16 +267,41 @@ SubsonicClient::Result<std::vector<TrackInfo>> SubsonicClient::SearchSongs(const
         .transform([](const std::string& body) { return ParseTrackArray(body, "song"); });
 }
 
-bool SubsonicClient::Scrobble(const std::wstring& songId, bool submission) const {
-    if (songId.empty()) {
-        return false;
+void SubsonicClient::NowPlaying(const std::wstring& songId) const {
+    (void)Call(L"scrobble", L"id=" + UrlEncode(songId) + L"&submission=false");
+}
+
+bool SubsonicClient::Scrobble(const std::wstring& songId, long long playedAt) const {
+    const Response response = Get(ApiUrl(L"scrobble", L"id=" + UrlEncode(songId) + L"&submission=true&time=" + std::to_wstring(playedAt)));
+    const auto status = response.status;
+    if (status >= 400 && status < 500 && status != 401 && status != 403 && status != 407 && status != 408 && status != 429) {
+        return true; // this play, not the connection, is what the server does not take
     }
-    std::wstring query = L"id=" + UrlEncode(songId) + L"&submission=" + (submission ? L"true" : L"false");
-    if (submission) {
-        const auto now = std::chrono::system_clock::now().time_since_epoch();
-        query += L"&time=" + std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+    const int code = JsonGetInt(response.body, "code").value_or(0);
+    return response.error.empty() && response.body.contains("subsonic-response") && (code < 40 || code > 49); // 40 to 49: the login
+}
+
+SubsonicClient::Result<void> SubsonicClient::SetRating(const std::wstring& songId, int rating) const {
+    return Call(L"setRating", L"id=" + UrlEncode(songId) + L"&rating=" + std::to_wstring(rating)).transform([](const std::string&) {});
+}
+
+SubsonicClient::Result<LyricsText> SubsonicClient::GetLyrics(const std::wstring& songId) const {
+    return Call(L"getLyricsBySongId", L"id=" + UrlEncode(songId)).transform(ParseLyrics);
+}
+
+SubsonicClient::Result<PlayQueue> SubsonicClient::GetPlayQueue() const {
+    return Call(L"getPlayQueue", L"").transform([](const std::string& body) {
+        return PlayQueue{ ParseTrackArray(body, "entry") | std::views::transform(&TrackInfo::id) | std::ranges::to<std::vector>(),
+            Utf8ToWideString(JsonGetString(body, "current").value_or("")), JsonGetInt(body, "position").value_or(0) };
+    });
+}
+
+SubsonicClient::Result<void> SubsonicClient::SavePlayQueue(const PlayQueue& queue) const {
+    std::wstring query = L"current=" + UrlEncode(queue.current) + L"&position=" + std::to_wstring(queue.positionMs);
+    for (const auto& id : queue.songIds) {
+        query += L"&id=" + UrlEncode(id);
     }
-    return Call(L"scrobble", query).has_value();
+    return Call(L"savePlayQueue", query).transform([](const std::string&) {});
 }
 
 bool SubsonicClient::DownloadCoverArt(const std::wstring& coverArtId, const std::filesystem::path& destination) const {
@@ -284,7 +313,7 @@ bool SubsonicClient::DownloadCoverArt(const std::wstring& coverArtId, const std:
     temp += L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
     std::error_code ec;
     std::filesystem::create_directories(destination.parent_path(), ec);
-    const Response response = Get(ApiUrl(L"getCoverArt", L"id=" + UrlEncode(coverArtId)), &temp);
+    const Response response = Get(ApiUrl(L"getCoverArt", L"id=" + UrlEncode(coverArtId) + L"&size=" + std::to_wstring(kCoverSize)), &temp);
     // A Subsonic error arrives as a small JSON document with HTTP 200, not as an image.
     const bool ok = response.error.empty() && std::filesystem::file_size(temp, ec) > 0 && !ec;
     if (ok) {

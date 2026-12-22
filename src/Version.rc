@@ -11,7 +11,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Subsonic / Navidrome library for AIMP 6"
+            VALUE "FileDescription", "Subsonic / Navidrome library for AIMP"
             VALUE "FileVersion", AIMP_SUBSONIC_VERSION_A
             VALUE "OriginalFilename", "aimp_subsonic.dll"
             VALUE "ProductName", "AIMP Subsonic"

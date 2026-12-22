@@ -1,10 +1,13 @@
 #include "Library.h"
 
 #include <algorithm>
+#include <chrono>
+#include <format>
 #include <fstream>
 #include <ranges>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 
 #include <windows.h>
 
@@ -91,10 +94,14 @@ std::wstring Counts(const LibraryIndex& index) {
 // Asks for page after page until a short one says that was all.
 template <typename Items, typename FetchPage>
 SubsonicClient::Result<void> FetchAllPages(Items& items, int pageSize, FetchPage fetchPage) {
+    std::wstring first;
     for (int offset = 0;; offset += pageSize) {
         const auto page = fetchPage(offset);
         if (!page) {
             return std::unexpected(page.error());
+        }
+        if (!page->empty() && std::exchange(first, page->front().id) == page->front().id) {
+            return {}; // the server does not page: it sent the same again
         }
         items.append_range(*page);
         if (static_cast<int>(page->size()) < pageSize) {
@@ -253,6 +260,12 @@ const AlbumInfo* LibraryIndex::FindAlbum(const std::wstring& id) const {
     return it != albumById_.end() ? &albums[it->second] : nullptr;
 }
 
+void LibraryIndex::SetRating(const std::wstring& id, int rating) {
+    if (const auto it = trackById_.find(id); it != trackById_.end()) {
+        tracks[it->second].rating = rating;
+    }
+}
+
 std::vector<LibraryNode> LibraryIndex::ChildNodes(const std::wstring& parent) const {
     std::vector<LibraryNode> nodes;
     if (parent.empty()) {
@@ -383,6 +396,7 @@ std::string LibraryIndex::ToJson() const {
     out += "{\"version\":2,";
     AppendString(out, "lastScan", lastScan);
     AppendNumber(out, "serverTrackCount", serverTrackCount);
+    AppendNumber(out, "loadedHour", loadedHour);
     AppendStringArray(out, "starredTrackIds", starredIds);
     out += "\"cachedTrack\":[";
     for (size_t i = 0; i < tracks.size(); ++i) {
@@ -405,6 +419,19 @@ std::string LibraryIndex::ToJson() const {
         AppendNumber(out, "track", track.trackNumber);
         AppendNumber(out, "discNumber", track.discNumber);
         AppendNumber(out, "userRating", track.rating);
+        AppendNumber(out, "playCount", track.playCount);
+        AppendString(out, "played", track.played);
+        if (track.trackGain || track.albumGain) {
+            out += "\"replayGain\":{";
+            const char* comma = "";
+            for (const auto& [key, value] : { std::pair("trackGain", track.trackGain), { "trackPeak", track.trackPeak },
+                    { "albumGain", track.albumGain }, { "albumPeak", track.albumPeak } }) {
+                if (value) {
+                    out += std::format("{}\"{}\":{}", std::exchange(comma, ","), key, *value);
+                }
+            }
+            out += "},";
+        }
         AppendNumber(out, "size", track.size, false);
         out += "}";
     }
@@ -444,6 +471,7 @@ std::shared_ptr<LibraryIndex> LibraryIndex::FromJson(const std::string& json) {
     auto index = std::make_shared<LibraryIndex>();
     index->lastScan = Utf8ToWideString(JsonGetString(json, "lastScan").value_or(""));
     index->serverTrackCount = JsonGetInt(json, "serverTrackCount").value_or(0);
+    index->loadedHour = JsonGetInt(json, "loadedHour").value_or(0);
     index->starredIds = JsonGetStringArray(json, "starredTrackIds") | std::views::transform(Utf8ToWideString) |
         std::ranges::to<std::vector>();
     index->tracks = ParseTrackArray(json, "cachedTrack");
@@ -484,13 +512,17 @@ std::shared_ptr<LibraryIndex> FetchLibraryIndex(const SubsonicClient& client, co
         index->lastScan = scan->lastScan;
         index->serverTrackCount = scan->count;
     }
-    const bool unchanged = !forceFull && scan && previous && !previous->tracks.empty() &&
+    // Ratings and play counts change without a scan, so everything is loaded anew once a day.
+    const int hour = static_cast<int>(std::chrono::duration_cast<std::chrono::hours>(std::chrono::system_clock::now().time_since_epoch()).count());
+    const bool unchanged = !forceFull && scan && previous && !previous->tracks.empty() && std::abs(hour - previous->loadedHour) < 24 &&
         !scan->lastScan.empty() && scan->lastScan == previous->lastScan && scan->count == previous->serverTrackCount;
 
     if (unchanged) {
         index->tracks = previous->tracks;
         index->albums = previous->albums;
+        index->loadedHour = previous->loadedHour;
     } else {
+        index->loadedHour = hour;
         if (const auto loaded = FetchAllPages(index->albums, pageSize, [&](int offset) {
                 return client.GetAlbumList2(L"alphabeticalByArtist", pageSize, offset); }); !loaded) {
             return fail(L"could not load the album list", loaded.error());
@@ -702,9 +734,78 @@ double PlaybackTracker::Threshold(double durationSeconds) {
     return durationSeconds > 0.0 ? std::min(240.0, durationSeconds / 2.0) : 240.0;
 }
 
+void PendingPlays::Open(const std::filesystem::path& path) {
+    std::lock_guard lock(mutex_);
+    path_ = path;
+    plays_.clear();
+    std::istringstream lines(ReadFile(path));
+    long long playedAt = 0;
+    std::string id;
+    while (lines >> playedAt >> std::ws && std::getline(lines, id)) {
+        plays_.emplace_back(playedAt, Utf8ToWideString(id));
+    }
+}
+
+void PendingPlays::Add(const std::wstring& songId, long long playedAt) {
+    std::lock_guard lock(mutex_);
+    plays_.emplace_back(playedAt, songId);
+    Save();
+}
+
+void PendingPlays::Send(const std::function<bool(const std::wstring& songId, long long playedAt)>& send) {
+    for (;;) {
+        std::unique_lock lock(mutex_);
+        if (plays_.empty()) {
+            return;
+        }
+        const auto play = plays_.front();
+        lock.unlock(); // nobody waits for the network
+        const bool sent = send(play.second, play.first);
+        lock.lock();
+        if (!plays_.empty() && plays_.front() == play) { // unless another account was opened meanwhile
+            plays_.pop_front();
+            if (!sent) {
+                plays_.push_back(play);
+            }
+            Save();
+        }
+        if (!sent) {
+            return;
+        }
+    }
+}
+
+void PendingPlays::Save() const {
+    std::error_code ec;
+    if (plays_.empty()) {
+        std::filesystem::remove(path_, ec);
+        return;
+    }
+    std::filesystem::create_directories(path_.parent_path(), ec);
+    std::filesystem::path temp = path_;
+    temp += L".tmp";
+    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+    for (const auto& [playedAt, id] : plays_) {
+        file << playedAt << ' ' << WideToUtf8(id) << '\n';
+    }
+    file.close();
+    if (file) {
+        std::filesystem::rename(temp, path_, ec);
+    }
+}
+
 namespace PlaylistBridge {
 
+constexpr std::wstring_view kScheme = L"subsonic://";
+
+std::wstring TrackUri(const TrackInfo& track) {
+    return std::wstring(kScheme) + UrlEncode(track.id) + L"." + track.suffix;
+}
+
 std::wstring ExtractSubsonicSongId(const std::wstring& uri) {
+    if (uri.starts_with(kScheme)) {
+        return UrlDecode(uri.substr(kScheme.size(), uri.rfind(L'.') - kScheme.size()));
+    }
     const size_t stream = uri.find(L"/rest/stream");
     if (stream == std::wstring::npos) {
         return {};
@@ -755,6 +856,12 @@ HRESULT SetFileInfo(IAIMPCore* core, IAIMPFileInfo* info, const std::wstring& ur
     }
     if (track.bitRate > 0) {
         info->SetValueAsInt32(AIMP_FILEINFO_PROPID_BITRATE, track.bitRate);
+    }
+    for (const auto& [id, value] : { std::pair(AIMP_FILEINFO_PROPID_TRACKGAIN, track.trackGain), { AIMP_FILEINFO_PROPID_TRACKPEAK, track.trackPeak },
+            { AIMP_FILEINFO_PROPID_ALBUMGAIN, track.albumGain }, { AIMP_FILEINFO_PROPID_ALBUMPEAK, track.albumPeak } }) {
+        if (value) {
+            info->SetValueAsFloat(id, *value);
+        }
     }
     return S_OK;
 }

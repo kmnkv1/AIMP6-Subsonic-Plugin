@@ -25,6 +25,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     JsonGetString(text, "status");
     JsonGetInt(text, "count");
     JsonGetStringArray(text, "serverIds");
+    ParseLyrics(text);
     ParseLatestRelease(text); // GitHub's answer to the update check
 
     // The index cache, and the code that then walks what was read.
@@ -40,7 +41,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         LibraryIndex::FromJson(index->ToJson());
     }
 
-    // Stream URLs come back from AIMP's playlists.
+    // Track addresses come back from AIMP's playlists.
     PlaylistBridge::ExtractSubsonicSongId(Utf8ToWideString(text));
     return 0;
 }

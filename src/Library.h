@@ -58,12 +58,15 @@ struct LibraryIndex {
     std::vector<std::wstring> genres;    // derived
     std::wstring lastScan;               // getScanStatus.lastScan the tracks were loaded at
     int serverTrackCount{0};
+    int loadedHour{0};                   // hours since 1970 when the tracks were last loaded in full
 
     // Sorts, fills gaps and builds the lookups below. Call once after filling the vectors.
     void Finalize();
 
     const TrackInfo* FindTrack(const std::wstring& id) const;
     const AlbumInfo* FindAlbum(const std::wstring& id) const;
+
+    void SetRating(const std::wstring& id, int rating);
 
     // Children of a tree node; an empty parent returns the root sections.
     std::vector<LibraryNode> ChildNodes(const std::wstring& parent) const;
@@ -166,10 +169,30 @@ private:
     bool submitted_{false};
 };
 
+// Plays the server has not confirmed yet. They are on disk before they are sent, so neither a server
+// out of reach nor closing AIMP loses them. One "<milliseconds since 1970> <track id>" per line.
+class PendingPlays {
+public:
+    void Open(const std::filesystem::path& path);
+    void Add(const std::wstring& songId, long long playedAt);
+    // Oldest first, until `send` returns false: that play stays, but behind the others, so it never holds them up.
+    void Send(const std::function<bool(const std::wstring& songId, long long playedAt)>& send);
+
+private:
+    void Save() const;
+
+    std::mutex mutex_;
+    std::filesystem::path path_;
+    std::deque<std::pair<long long, std::wstring>> plays_;
+};
+
 // Glue between Subsonic tracks and AIMP file info objects.
 namespace PlaylistBridge {
 
-// Song id of a stream URL produced by this plugin (any version), or empty for anything else.
+// How a track is called in AIMP: "subsonic://<id>.<suffix>". It outlives a new password, address or format and gives
+// nothing away; the player hook turns it into the stream URL when AIMP opens it.
+std::wstring TrackUri(const TrackInfo& track);
+// Song id of such an address or of a stream URL from version 2.0 and older, or empty for anything else.
 // Called for every file AIMP touches, so it must stay cheap.
 std::wstring ExtractSubsonicSongId(const std::wstring& uri);
 std::wstring ExtractSubsonicSongId(IAIMPFileInfo* info);

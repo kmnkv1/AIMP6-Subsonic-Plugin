@@ -1,98 +1,126 @@
-# Changelog
+# Список изменений · Changelog
 
-Every release of the plugin, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+Каждая версия описана сначала по-русски, затем по-английски (each version: Russian first, then English).
+Формат: [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии: [Semantic Versioning](https://semver.org/lang/ru/).
+
+## [2.1.0] - 2026-12-22
+
+Тексты песен, оценки, общая очередь с телефоном и плейлисты, которые переживают смену пароля и сервера.
+
+### Добавлено
+
+- **Тексты песен** с сервера открываются в AIMP, построчно по времени, если сервер хранит их с метками.
+- **Оценки из AIMP** сохраняются на сервере: поставьте звёзды одному треку или сразу всему альбому.
+- **Общая очередь:** «Продолжить с другого устройства» берёт очередь с сервера и продолжает с той же секунды, «Передать очередь на сервер» отдаёт её телефону или другому плееру.
+- **Постоянные адреса треков** `subsonic://…`: плейлисты продолжают играть после смены пароля, адреса сервера или формата потока. Плейлисты прошлых версий играют тоже, а импортированные с сервера сами переходят на новые адреса.
+- **Прослушивания без связи** записываются и отправляются, когда сервер снова доступен, со временем, когда вы слушали, – даже если AIMP успели закрыть.
+- **Колонки «Количество воспроизведений» и «Последнее воспроизведение»** в фонотеке; раз в сутки они и оценки обновляются с сервера.
+- **ReplayGain** с сервера: громкость альбомов и треков выравнивается средствами AIMP.
+- Серверные плейлисты с одинаковыми именами получают каждый свой плейлист в AIMP.
+
+### Изменено
+
+- Обложки с сервера показываются в плеере при любых настройках поиска обложек в AIMP и загружаются быстрее: в размере, который нужен экрану.
+- Ответы сервера передаются сжатыми: медиатека загружается быстрее.
+- В плейлистах хранятся только адреса треков, без данных для входа.
+- Документация начинается с русского языка. Плагин проверен и в 32-битном AIMP 5.40.
+
+### English
+
+Lyrics, ratings, one queue with your phone, and playlists that outlive a new password or server address.
+
+- Added **lyrics** from the server, line by line in time if the server has them timed.
+- Added **ratings from AIMP**, saved on the server: rate one track or a whole album at once.
+- Added a **shared queue:** `Continue from another device` takes the server's queue and goes on from the same second, `Hand the queue over to the server` gives it to your phone or another player.
+- Added **lasting track addresses**, `subsonic://…`: playlists go on playing after a new password, server address or stream format. Playlists of earlier versions play too, and those imported from the server move to the new addresses by themselves.
+- Added **plays without a connection:** they are written down and sent once the server is back, with the time you listened, even if AIMP was closed meanwhile.
+- Added the **Playback count and Last playback columns** to the Music Library; they and the ratings are brought up to date once a day.
+- Added **ReplayGain** from the server: AIMP evens out the volume of albums and tracks.
+- Server playlists that share a name each get an AIMP playlist of their own.
+- The server's covers show in the player whatever AIMP's cover search settings are, and load faster, in the size a screen needs.
+- The server's answers travel compressed: the library loads faster.
+- Playlists hold track addresses only, no login data.
+- The documentation starts in Russian. The plugin is also tested in 32-bit AIMP 5.40.
 
 ## [2.0.4] - 2026-12-21
 
-Quick search in AIMP 5.40, and OR filters from other plugins.
+- **Быстрый поиск в AIMP 5.40** (поле под таблицей фонотеки) фильтрует треки Subsonic.
+- **Условия «или»** в запросах других плагинов, например AIMP MCP: «название содержит X или исполнитель содержит X».
+- Описание плагина на странице «Плагины» – на английском, как у собственных плагинов AIMP.
 
-### Fixed
+### English
 
-- **Quick search in AIMP 5.40** (the search box under the Music Library table) now filters Subsonic tracks; before, it showed the whole library whatever you typed. AIMP 5.40 hands the search text over differently from AIMP 6.
-- **Filters joined by OR** are honoured: a request such as "Title contains X or Artist contains X" (from other plugins, for example AIMP MCP) used to be treated as AND and found nothing.
-
-### Changed
-
-- The plugin's description on AIMP's Plugins page is in English, like AIMP's own plugins: AIMP asks for it before it knows the interface language.
+- **Quick search in AIMP 5.40** (the box under the Music Library table) filters Subsonic tracks.
+- **OR conditions** in requests of other plugins, for example AIMP MCP: "Title contains X or Artist contains X".
+- The plugin's description on AIMP's Plugins page is in English, like AIMP's own plugins.
 
 ## [2.0.3] - 2026-12-21
 
-AIMP 5.40 support.
+- **Поддержка AIMP 5.40** рядом с AIMP 6: медиатека, воспроизведение, обложки, настройки и обновления работают одинаково.
 
-### Added
+### English
 
-- **AIMP 5.40 is supported again**, next to AIMP 6. Library, playback, covers, settings and updates work the same in both.
+- **AIMP 5.40 is supported** next to AIMP 6: library, playback, covers, settings and updates work the same in both.
 
 ## [2.0.2] - 2026-12-18
 
-One-click install, updates from inside the plugin, faster start-up.
+- **Установка в один клик:** откройте `aimp_subsonic-vX.Y.Z.aimppack`, и AIMP сам установит плагин, без прав администратора, для 32 и 64 бит. Zip-архивы остаются для ручной установки.
+- **Обновления:** раз в сутки плагин ищет новый релиз на GitHub и предлагает его в меню `Subsonic` и в настройках. Пакет берётся только из релизов этого репозитория и открывается, только если его SHA-256 совпадает с опубликованным GitHub. О вас и вашем сервере ничего не передаётся; проверку можно отключить.
+- **Запуск с большой медиатекой в несколько раз быстрее:** индекс из 20 000 треков загружается примерно за 0,13 с.
+- Настройки сохраняются целиком или остаются прежними, а порядок значений в фильтрах колонок постоянный.
+- Код компактнее (16 файлов вместо 36), сборка в C++23.
 
-### Added
+### English
 
-- **One-click install.** Open `aimp_subsonic-vX.Y.Z.aimppack` (double-click, or drop it on AIMP) and AIMP installs the plugin itself, without administrator rights, for 32-bit and 64-bit alike. The zips remain for installing by hand.
-- **Updates.** Once a day the plugin looks for a newer release on GitHub and offers it in the `Subsonic` menu and on the settings page (`Check now`, `Install`). The package is downloaded from this repository's releases only and opened only if its SHA-256 matches the one GitHub publishes; AIMP then installs it and offers to restart. Nothing about you or your server is sent. The check can be switched off.
-
-### Changed
-
-- **Start-up with a large library is several times faster:** a saved index of 20 000 tracks loads in about 0.13 s instead of about 1 s.
-- A good deal less code inside (16 source files instead of 36); built as C++23.
-
-### Fixed
-
-- The values in a column filter's list no longer change places when they differ only in upper and lower case.
-- If the password cannot be encrypted, saving the settings now changes nothing instead of saving half of them.
+- **One-click install:** open `aimp_subsonic-vX.Y.Z.aimppack` and AIMP installs the plugin itself, without administrator rights, for 32-bit and 64-bit alike. The zips remain for installing by hand.
+- **Updates:** once a day the plugin looks for a new release on GitHub and offers it in the `Subsonic` menu and in the settings. The package comes from this repository's releases only and is opened only if its SHA-256 matches the one GitHub publishes. Nothing about you or your server is sent; the check can be switched off.
+- **Start-up with a large library is several times faster:** an index of 20 000 tracks loads in about 0.13 s.
+- Settings are saved as a whole or stay as they were, and the values in column filters keep their order.
+- Less code inside (16 files instead of 36), built as C++23.
 
 ## [2.0.1] - 2026-12-18
 
-Robustness only; nothing looks or works differently.
+- **Дополнительная защита AIMP:** любая внутренняя ошибка плагина остаётся внутри него, записывается в `aimp_subsonic.log`, и плагин продолжает работу.
+- Повреждённые ответы сервера и файлы кэша распознаются и пропускаются.
+- Тесты идут и под AddressSanitizer, а парсеры проверяются фаззингом при каждой сборке.
 
-### Fixed
+### English
 
-- **An internal error in the plugin can no longer close AIMP.** It is stopped where AIMP or Windows calls the plugin, written to `aimp_subsonic.log` (also when the debug log is off), and the plugin carries on: a failed refresh ends instead of staying "loading", and the connection test button comes back.
-- A damaged answer from the server, or a damaged cache file, could make the library refresh hang forever and keep AIMP from closing. Found by fuzzing the parsers.
-
-### Changed
-
+- **Extra protection for AIMP:** any internal error of the plugin stays inside it, is written to `aimp_subsonic.log`, and the plugin carries on.
+- Damaged server answers and cache files are recognised and skipped.
 - The tests also run under AddressSanitizer, and the parsers are fuzzed on every build.
 
 ## [2.0.0] - 2026-12-17
 
-The plugin reworked for AIMP 6. **AIMP 5 and older are not supported any more;** the plugin refuses to load there. Built for x64 and x86; there is no arm64ec build.
+Плагин переработан для AIMP 6. Сборки для x64 и x86.
 
-### Fixed
+- **Локальный индекс медиатеки:** разделы и поиск отвечают мгновенно, AIMP остаётся отзывчивым при медленном или недоступном сервере.
+- Индекс обновляется сам: при запуске и каждые десять минут, с полной загрузкой после нового сканирования на сервере. Прерванная загрузка оставляет медиатеку прежней и объясняет причину.
+- Новые разделы: недавно добавленные и жанры.
+- Подменю `Subsonic` с командами «Обновить медиатеку», «Импортировать плейлисты сервера» и «Настройки».
+- Новые настройки: сообщать серверу о прослушанных треках, автоматически обновлять медиатеку.
+- Русский интерфейс рядом с английским и китайским; ошибки подключения объясняются словами.
+- Страница настроек в стиле AIMP, для любого масштаба интерфейса, с выбором формата потока и проверкой подключения.
+- Обложки в режимах эскизов и групп; импортированные плейлисты сгруппированы по альбомам, а плейлисты с вашими файлами остаются вашими.
+- Прослушивание засчитывается после половины трека или четырёх минут.
+- Кэш, обложки и журнал лежат в профиле AIMP (`aimp_subsonic`); старый кэш копируется один раз.
+- Пароль хранится только в зашифрованном виде, а команда копирования ссылок с токеном убрана.
 
-- **The Music Library was empty in AIMP 6:** every request for rows or tree nodes crashed inside the plugin while reading AIMP's filter values. The plugin is now built against the AIMP 6.00 SDK.
-- A grouping saved by 1.x in the Music Library hid the new tree; it is replaced by the built-in one.
-- Importing server playlists could empty a playlist of your own that had the same name as one on the server. Playlists that contain anything but this server's tracks are never touched.
-- A response cut off halfway could replace the library with a partial one. A failed or incomplete refresh now leaves the library as it was and says why.
-- A play was reported to the server when a track was stopped or skipped early. It is reported after half the track or four minutes.
-- Thumbnail and group views of the library showed no covers.
+### English
 
-### Added
+The plugin reworked for AIMP 6. Built for x64 and x86.
 
+- **A local index of the library:** sections and search answer at once, and AIMP stays responsive when the server is slow or out of reach.
+- The index keeps itself current: at start and every ten minutes, with a full load after a new scan on the server. A load cut short leaves the library as it was and says why.
 - New sections: Recently added and Genres.
 - One `Subsonic` submenu with Refresh library, Import server playlists and Settings.
 - New settings: report played tracks to the server, keep the library up to date automatically.
 - Russian interface next to English and Chinese; connection errors are explained in words.
-- The DLL carries its version; the version is written in one place.
-
-### Changed
-
-- **The library is held in a local index:** sections and search are instant, and AIMP stays responsive when the server is slow or unreachable. Start-up with the plugin is about as fast as without it.
-- The index keeps itself current (at start and every ten minutes, reloading only after a new server scan) without a message box. `Refresh library` remains for a reload by hand.
-- Cache, covers and log moved to the AIMP profile folder (`aimp_subsonic`), with fallbacks when it is not writable. The old cache is copied once.
-- The settings page looks like AIMP's own pages, fits at every interface scale, has a drop-down for the stream format and a connection test that does not block the dialog.
-- Imported server playlists are grouped by album.
-
-### Removed
-
-- Support for AIMP 5.
-- `Copy Stream URLs` in the context menu: the URLs contain login tokens.
-- Custom groupings of the Subsonic source: it has one built-in tree.
-- The `Library page size` setting on the settings page; a saved value is still used.
-- The `subsonic.local.json` fallback, which kept the password in a plain-text file.
-- Re-import of all server playlists at every start, and the rewriting of tags in existing playlists; imported playlists are updated by the refresh instead.
-- The Chinese README and the screenshots of the old interface.
+- A settings page in AIMP's own style, for every interface scale, with a choice of stream format and a connection test.
+- Covers in the thumbnail and group views; imported playlists are grouped by album, and playlists holding your own files stay yours.
+- A play counts after half the track or four minutes.
+- Cache, covers and log are in the AIMP profile folder (`aimp_subsonic`); the old cache is copied once.
+- The password is kept in encrypted form only, and the command that copied links with the login token is gone.
 
 ## 1.1 - upstream forks, after 1.0.0
 
@@ -130,6 +158,7 @@ Changes made in the upstream forks before this one; AIMP 5.
 - Windows DPAPI-protected password storage for AIMP settings, with `subsonic.local.json` kept only as an optional development fallback.
 - Diagnostic redaction for Subsonic auth query values and common secret fields before writing logs.
 
+[2.1.0]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.4...v2.1.0
 [2.0.4]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/compare/v2.0.1...v2.0.2

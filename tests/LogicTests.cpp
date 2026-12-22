@@ -141,6 +141,65 @@ void TestIndexJson() {
     Expect(LibraryIndex::FromJson("{\"cachedTrack\":[{\"id\":")->tracks.empty(), "a truncated cache file does not crash");
 }
 
+void TestTrackDetailsInCache() {
+    auto index = SampleIndex();
+    TrackInfo& track = index->tracks.front();
+    const std::wstring id = track.id;
+    track.playCount = 7;
+    track.played = L"2026-12-18T00:14:11Z";
+    track.trackGain = -9.9;
+    track.trackPeak = 0.86455;
+    index->loadedHour = 499000;
+    index->SetRating(id, 4);
+    const auto loaded = LibraryIndex::FromJson(index->ToJson());
+    const TrackInfo* back = loaded->FindTrack(id);
+    Expect(back && back->playCount == 7 && back->played == L"2026-12-18T00:14:11Z" && back->rating == 4, "plays and rating survive the cache");
+    Expect(back && back->trackGain == -9.9 && back->trackPeak == 0.86455 && !back->albumGain, "ReplayGain survives the cache");
+    Expect(loaded->loadedHour == 499000, "the time of the last full load survives the cache");
+}
+
+void TestPendingPlays() {
+    const auto path = DataDirectory() / L"cache" / L"metadata" / L"plays-test.plays.txt";
+    std::filesystem::remove(path);
+    std::vector<std::pair<std::wstring, long long>> sent;
+    size_t accepted = 0; // how many the server takes before it goes out of reach
+    const auto send = [&](const std::wstring& id, long long playedAt) {
+        if (accepted == 0) {
+            return false;
+        }
+        --accepted;
+        sent.emplace_back(id, playedAt);
+        return true;
+    };
+    PendingPlays plays;
+    plays.Open(path);
+    plays.Add(L"one", 1000);
+    plays.Add(L"tw o\x451", 2000);
+    plays.Add(L"three", 3000);
+    plays.Send(send);
+    Expect(sent.empty(), "nothing is lost while the server is out of reach");
+    accepted = 1;
+    plays.Send(send);
+
+    PendingPlays restarted;
+    restarted.Open(path);
+    accepted = 5;
+    restarted.Send(send);
+    std::ranges::sort(sent, {}, &std::pair<std::wstring, long long>::second);
+    Expect(sent == decltype(sent){ { L"one", 1000 }, { L"tw o\x451", 2000 }, { L"three", 3000 } },
+        "every play is sent once, with its own time, also after a restart");
+    Expect(!std::filesystem::exists(path), "no file is left when everything is sent");
+
+    restarted.Add(L"refused", 1);
+    restarted.Add(L"good", 2);
+    int good = 0;
+    const auto picky = [&](const std::wstring& id, long long) { good += id == L"good"; return id == L"good"; };
+    restarted.Send(picky);
+    restarted.Send(picky);
+    Expect(good == 1, "a play the server keeps refusing does not hold up the others");
+    restarted.Send([](const std::wstring&, long long) { return true; });
+}
+
 void TestStore() {
     const auto path = DataDirectory() / L"cache" / L"metadata" / L"store-test.json";
     std::filesystem::remove(path);
@@ -195,6 +254,12 @@ void TestSongId() {
     Expect(ExtractSubsonicSongId(L"http://h/rest/getCoverArt.view?id=abc").empty(), "other endpoints are not tracks");
     Expect(ExtractSubsonicSongId(L"C:\\Music\\rest\\stream?id=1.flac").empty(), "local files are not tracks");
     Expect(ExtractSubsonicSongId(L"").empty(), "empty");
+
+    TrackInfo track = Track(L"a/b.c\x451", L"", L"al1", 1, L"");
+    Expect(PlaylistBridge::TrackUri(Track(L"abc123", L"", L"al1", 1, L"")) == L"subsonic://abc123.flac", "a track's address in AIMP");
+    Expect(ExtractSubsonicSongId(PlaylistBridge::TrackUri(track)) == track.id, "the id comes back out of the address");
+    track.suffix.clear();
+    Expect(ExtractSubsonicSongId(PlaylistBridge::TrackUri(track)) == track.id, "also without a file type");
 }
 
 // AIMP knows a track by its URL: a URL that changes between versions orphans playlists and statistics.
@@ -358,6 +423,43 @@ void TestRefreshFailures() {
     const auto again = FetchLibraryIndex(client, index.get(), false, &error);
     Expect(again && again->tracks.size() == 1 && healthy.Requests() - requestsForFull == 3,
         "an unchanged library is refreshed with three requests (scan status, playlists, favorites)");
+
+    auto yesterday = std::make_shared<LibraryIndex>(*again);
+    yesterday->loadedHour -= 24;
+    const int requestsSoFar = healthy.Requests();
+    Expect(FetchLibraryIndex(client, yesterday.get(), false, &error) && healthy.Requests() - requestsSoFar == requestsForFull,
+        "after a day the library is loaded in full, for ratings and play counts");
+
+    // A server that ignores the offset sends its first page for ever.
+    StubServer endless([](const std::string& path) {
+        return path.contains("getAlbumList2") ? Ok(",\"albumList2\":{\"album\":[{\"id\":\"a1\",\"name\":\"One\"},{\"id\":\"a2\",\"name\":\"Two\"}]}") : Ok("");
+    });
+    SubsonicConfig config = endless.Config();
+    config.libraryPageSize = 2;
+    const auto finite = FetchLibraryIndex(SubsonicClient(config), nullptr, true, &error);
+    Expect(finite && finite->albums.size() == 2, "a server without paging is asked no more than twice");
+}
+
+// What the server says to a play decides whether it is sent again.
+void TestScrobble() {
+    std::string answer;
+    StubServer server([&](const std::string&) { return answer; });
+    const SubsonicClient client(server.Config());
+    const auto accepted = [&](std::string reply) {
+        answer = std::move(reply);
+        return client.Scrobble(L"t1", 1000);
+    };
+    const auto refusal = [](const char* code) {
+        return Http("200 OK", std::string("{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":") + code + ",\"message\":\"x\"}}}");
+    };
+    Expect(accepted(Ok("")), "a play the server took is done");
+    Expect(accepted(refusal("70")), "a track the server no longer has is not sent again");
+    Expect(!accepted(refusal("40")), "a wrong password keeps the play");
+    Expect(accepted(Http("404 Not Found", "")), "a track refused by HTTP status is not sent again");
+    Expect(!accepted(Http("401 Unauthorized", "")), "a login refused by HTTP status keeps the play");
+    Expect(!accepted(Http("502 Bad Gateway", "")), "a server error keeps the play");
+    Expect(!accepted(Http("200 OK", "<html>router login</html>")), "a page from something else keeps the play");
+    Expect(!accepted(""), "a dropped connection keeps the play");
 }
 
 // `aimp_subsonic_logic_tests bench`: how long the things AIMP waits for take with a library of
@@ -422,15 +524,10 @@ int Bench() {
     Expect(loaded->tracks.size() == 20000 && loaded->albums.size() == 2000 && loaded->artists.size() == 500 &&
         loaded->ToJson() == json, "the benchmark library survives the cache");
 
-    SubsonicConfig config;
-    config.serverUrl = L"https://music.example.com";
-    config.username = L"listener";
-    config.password = L"not-a-real-password";
-    const SubsonicClient client(config);
     size_t length = 0;
-    std::cout << "all rows with stream URLs    " << MedianMs([&] {
+    std::cout << "all rows with their addresses " << MedianMs([&] {
         for (const TrackInfo* track : loaded->NodeTracks(NodeToken::Tracks)) {
-            length += client.BuildStreamUrl(track->id).size();
+            length += PlaylistBridge::TrackUri(*track).size();
         }
     }) << " ms\n";
     size_t found = 0;
@@ -594,12 +691,15 @@ int main(int argc, char* argv[]) {
     }
     TestIndex(*SampleIndex());
     TestIndexJson();
+    TestTrackDetailsInCache();
+    TestPendingPlays();
     TestStore();
     TestPlaybackTracker();
     TestSongId();
     TestStreamUrl();
     TestLanguage();
     TestRefreshFailures();
+    TestScrobble();
     TestWorkerSurvivesThrowingJobs();
     TestUpdater();
     if (g_failures == 0) {

@@ -1,180 +1,183 @@
 <div align="center">
 
+<img src="docs/images/icon.svg" alt="" width="112">
+
 # AIMP Subsonic
 
-**Your Navidrome or Subsonic library inside AIMP: browse, search and play the server's music as if it were on your disk.**
+**Медиатека Navidrome или Subsonic прямо в AIMP: просматривайте, ищите и слушайте музыку с сервера, как будто она лежит на диске.**
 
-[![Latest release](https://img.shields.io/github/v/release/kmnkv1/AIMP6-Subsonic-Plugin?style=flat-square&label=release&color=e8862a)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/kmnkv1/AIMP6-Subsonic-Plugin/total?style=flat-square&color=e8862a)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/kmnkv1/AIMP6-Subsonic-Plugin/build.yml?branch=main&style=flat-square&label=build)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/actions/workflows/build.yml)
+[![Последний релиз](https://img.shields.io/github/v/release/kmnkv1/AIMP6-Subsonic-Plugin?style=flat-square&label=release&color=e8862a)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest)
+[![Загрузки](https://img.shields.io/github/downloads/kmnkv1/AIMP6-Subsonic-Plugin/total?style=flat-square&color=e8862a)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases)
+[![Сборка](https://img.shields.io/github/actions/workflow/status/kmnkv1/AIMP6-Subsonic-Plugin/build.yml?branch=main&style=flat-square&label=build)](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/actions/workflows/build.yml)
 ![AIMP 5.40+](https://img.shields.io/badge/AIMP-5.40%20%7C%206-e8862a?style=flat-square)
 ![Windows x64 | x86](https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078d4?style=flat-square)
 
-**English** · [Русский](README.ru.md)
+**Русский** · [English](README.en.md)
 
-[**Download**](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest) · [Install](#install) · [Features](#features) · [Settings](#settings) · [FAQ](#faq) · [Changelog](CHANGELOG.md)
+[**Скачать**](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest) · [Установка](#установка) · [Возможности](#возможности) · [Настройки](#настройки) · [Вопросы](#вопросы-и-ответы) · [История изменений](CHANGELOG.md)
 
-<img src="docs/images/library.png" alt="AIMP with the Subsonic source open: album covers in the Music Library and a server album playing" width="900">
+<img src="docs/images/library.ru.png" alt="AIMP с открытым источником Subsonic: обложки альбомов в фонотеке и играющий альбом с сервера" width="900">
 
-<sub>Screenshot with the public <a href="https://demo.navidrome.org">Navidrome demo</a> library.</sub>
+<sub>На снимках – библиотека публичного <a href="https://demo.navidrome.org">демо-сервера Navidrome</a>.</sub>
 
 </div>
 
 > [!IMPORTANT]
-> **AIMP 5.40 or AIMP 6.** The plugin refuses to load in older versions of AIMP.
+> **AIMP 5.40 или AIMP 6.** В более старых версиях AIMP плагин не загружается.
 
-## Features
+## Возможности
 
 |  |  |
 | --- | --- |
-| **The whole library, instantly** | Artists, Albums, Recently added, Genres, Playlists, Favorites and All tracks. The library lives in a local index: sections open and search answers without waiting for the server. |
-| **Never freezes AIMP** | A slow or unreachable server does not stall the player, and the library you already have stays on screen. |
-| **Keeps itself current** | Checked at start and every ten minutes; reloaded only after the server finishes a new scan. |
-| **Plays like local files** | Original files (FLAC, Ogg, Opus…) or MP3 / Opus transcoded by the server with a bitrate limit. Seeking, tags and covers work as usual. |
-| **Covers everywhere** | In the player, in the table and in the thumbnail and group views, cached on disk. |
-| **Server playlists** | One command turns the server's playlists into AIMP playlists and keeps them in sync. One-way: nothing is ever written to the server. |
-| **Scrobbling** | Optional "now playing" and play reports, counted after half the track or four minutes. |
-| **Updates in one click** | The plugin finds a new release on GitHub, checks its SHA-256 and hands it to AIMP. |
-| **Private by design** | The password is encrypted for your Windows account (DPAPI); logins never reach the log. |
-| **Speaks your language** | English, Russian and Chinese, following AIMP's language. |
+| **Вся медиатека – мгновенно** | Исполнители, альбомы, недавно добавленные, жанры, плейлисты, избранное и все треки. Медиатека хранится в локальном индексе: разделы открываются и поиск отвечает, не дожидаясь сервера. |
+| **AIMP не подвисает** | Медленный или недоступный сервер не тормозит плеер, а уже загруженная медиатека остаётся на экране. |
+| **Обновляется сама** | Проверка при запуске и каждые десять минут; загружается заново, только когда сервер закончил новое сканирование. |
+| **Играет как локальные файлы** | Исходные файлы (FLAC, Ogg, Opus…) или перекодирование сервером в MP3 / Opus с ограничением битрейта. Перемотка, теги, обложки и ReplayGain работают как обычно. |
+| **Обложки везде** | В плеере, в таблице, в режимах эскизов и групп, с кэшем на диске. |
+| **Тексты песен** | Текст с сервера открывается в AIMP, построчно по времени, если сервер хранит его с метками. |
+| **Оценки** | Звёзды с сервера видны в фонотеке, а оценка, поставленная в AIMP, сразу сохраняется на сервере. |
+| **Очередь на всех устройствах** | Начали слушать на телефоне – продолжите в AIMP с той же секунды. И наоборот. |
+| **Плейлисты сервера** | Одна команда превращает плейлисты сервера в плейлисты AIMP и держит их актуальными. |
+| **Плейлисты надолго** | Трек записан в плейлист под своим постоянным адресом `subsonic://…`: смените пароль, адрес сервера или формат потока – всё продолжит играть. |
+| **Скробблинг** | «Сейчас играет» и отметки о прослушивании после половины трека или четырёх минут. Прослушанное без связи с сервером отправится, когда связь появится. |
+| **Обновления в один клик** | Плагин сам находит новый релиз на GitHub, проверяет SHA-256 и передаёт пакет AIMP. |
+| **Приватность** | Пароль зашифрован для вашей учётной записи Windows (DPAPI); данные для входа не попадают ни в журнал, ни в плейлисты. |
+| **На вашем языке** | Русский, английский и китайский – по языку AIMP. |
 
-## Install
+## Установка
 
 > [!TIP]
-> You need AIMP 6 or AIMP 5.40 (64-bit or 32-bit) and a [Navidrome](https://www.navidrome.org) server or another server with the Subsonic API.
+> Нужен AIMP 6 или AIMP 5.40 (64- или 32-битный) и сервер [Navidrome](https://www.navidrome.org) или другой сервер с Subsonic API.
 
-**1. Download** [`aimp_subsonic-vX.Y.Z.aimppack`](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest) from the latest release.
+**1. Скачайте** [`aimp_subsonic-vX.Y.Z.aimppack`](https://github.com/kmnkv1/AIMP6-Subsonic-Plugin/releases/latest) из последнего релиза.
 
-**2. Open it** with a double-click or drop it on AIMP. AIMP installs the plugin into its profile folder by itself, without administrator rights, and offers to restart. The one package serves 32-bit and 64-bit AIMP.
+**2. Откройте его** двойным щелчком или перетащите на AIMP. AIMP сам установит плагин в папку профиля, без прав администратора, и предложит перезапуститься. Один пакет подходит и 32-битному, и 64-битному AIMP.
 
-**3. Connect.** Open `Preferences → Plugins → Subsonic`, enter the server address, username and password, and press `Test connection`.
+**3. Подключитесь.** Откройте `Настройки → Плагины → Subsonic`, укажите адрес сервера, имя пользователя и пароль и нажмите «Проверить подключение».
 
-<p align="center"><img src="docs/images/settings.png" alt="The Subsonic page in AIMP's preferences: connection, playback, library and update settings" width="700"></p>
+<p align="center"><img src="docs/images/settings.ru.png" alt="Страница Subsonic в настройках AIMP: подключение, воспроизведение, медиатека и обновления" width="700"></p>
 
-**4. Listen.** Open the Music Library and choose `Subsonic`. The library loads by itself.
+**4. Слушайте.** Откройте фонотеку и выберите `Subsonic`. Медиатека загрузится сама.
 
 <details>
-<summary><b>Install by hand instead</b></summary>
+<summary><b>Установка вручную</b></summary>
 
-1. Close AIMP.
-2. Download the zip for your AIMP: `…-x64.zip` for 64-bit, `…-x86.zip` for 32-bit.
-3. Copy `aimp_subsonic\aimp_subsonic.dll` from the zip to `AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll`.
-4. Start AIMP and continue from step 3 above.
+1. Закройте AIMP.
+2. Скачайте zip под свой AIMP: `…-x64.zip` для 64-битного, `…-x86.zip` для 32-битного.
+3. Скопируйте `aimp_subsonic\aimp_subsonic.dll` из архива в `AIMP\Plugins\aimp_subsonic\aimp_subsonic.dll`.
+4. Запустите AIMP и продолжайте с шага 3.
 
 </details>
 
 <details>
-<summary><b>Upgrading from 1.x</b></summary>
+<summary><b>Переход с версии 1.x</b></summary>
 
-Install 2.x over it. Settings and the saved password are kept. The old cache next to the DLL is copied once to the new data folder, and in AIMP 6 a grouping saved by 1.x in the Music Library is replaced by the built-in tree (in AIMP 5.40 it stays in the grouping list and can be deleted there). If 1.x was in `AIMP\Plugins` and the new version went to the profile folder, AIMP loads the profile copy; the old folder can be deleted.
+Установите 2.x поверх. Настройки и сохранённый пароль остаются. Старый кэш рядом с DLL один раз копируется в новую папку данных, а в AIMP 6 группировка, сохранённая версией 1.x в фонотеке, заменяется встроенным деревом (в AIMP 5.40 она остаётся в списке группировок, её можно удалить там). Если 1.x лежала в `AIMP\Plugins`, а новая версия встала в папку профиля, AIMP загружает копию из профиля; старую папку можно удалить.
 
 </details>
 
-## Updates
+## Обновления
 
-Once a day the plugin asks GitHub whether a newer release exists. When there is one, `Install update X.Y.Z` appears in the `Subsonic` menu and next to `Install` on the settings page; `Check now` asks at once.
+Раз в сутки плагин спрашивает у GitHub, нет ли нового релиза. Если есть, в меню `Subsonic` появляется «Установить обновление X.Y.Z», а на странице настроек – строка о новой версии и кнопка «Установить»; «Проверить сейчас» спрашивает сразу.
 
-<p align="center"><img src="docs/images/menu.png" alt="AIMP's main menu, Utilities → Subsonic: Refresh library, Import server playlists, Settings, Install update" width="600"></p>
+<p align="center"><img src="docs/images/menu.ru.png" alt="Главное меню AIMP, Утилиты → Subsonic: Обновить медиатеку, Импортировать плейлисты сервера, Продолжить с другого устройства, Передать очередь на сервер, Настройки, Установить обновление" width="600"></p>
 
-Installing downloads the `.aimppack` from this repository's releases only, opens it only if its SHA-256 matches the one GitHub publishes, and hands it to AIMP, which installs it and offers to restart. The request carries the plugin's version and nothing else: no server address, no user name, no cookies. `Check for plugin updates once a day` switches the daily check off.
+Пакет `.aimppack` скачивается только из релизов этого репозитория, открывается, только если его SHA-256 совпадает с тем, что публикует GitHub, и передаётся AIMP, а тот устанавливает его и предлагает перезапуститься. В запросе есть только версия плагина: ни адреса сервера, ни имени пользователя, ни cookie. Ежедневную проверку отключает настройка «Проверять обновления плагина раз в сутки».
 
-## Usage
+## Команды
 
-All commands live in one `Subsonic` submenu, in AIMP's main menu under `Utilities` and in the Music Library menu:
+Все команды собраны в одном подменю `Subsonic`: в главном меню AIMP в разделе «Утилиты» и в меню фонотеки.
 
-| Command | What it does |
+| Команда | Что делает |
 | --- | --- |
-| `Refresh library` | Reloads the index from the server now. |
-| `Import server playlists` | Creates AIMP playlists from the server's playlists and updates the ones it created before. Your own playlists are never touched. |
-| `Settings` | Opens the plugin's settings page. |
-| `Install update X.Y.Z` | Shown when a newer release is out. |
+| Обновить медиатеку | Сразу загружает индекс с сервера заново. |
+| Импортировать плейлисты сервера | Создаёт плейлисты AIMP из плейлистов сервера и обновляет созданные раньше. Ваши собственные плейлисты не трогает. |
+| Продолжить с другого устройства | Берёт очередь, сохранённую на сервере другим плеером, и продолжает с того же места. |
+| Передать очередь на сервер | Сохраняет на сервере очередь от играющего трека (примерно 250 треков), чтобы продолжить на другом устройстве. |
+| Настройки | Открывает страницу настроек плагина. |
+| Установить обновление X.Y.Z | Появляется, когда вышел новый релиз. |
 
-## Settings
+## Настройки
 
-| Setting | Default | Notes |
+| Настройка | По умолчанию | Примечания |
 | --- | --- | --- |
-| Server address, username, password | empty | For example `https://music.example.com` or `http://192.168.0.10:4533`. |
-| Stream format | MP3 | `Original files` sends the files as they are: needed when the server has no ffmpeg; AIMP plays FLAC, Ogg and Opus itself. A format typed into an earlier version stays available. |
-| Max bitrate, kbps | 320 | Used for transcoded formats only. |
-| Report played tracks to the server | on | |
-| Keep the library up to date automatically | on | |
-| Allow self-signed HTTPS certificates | off | Only for your own server on a network you trust. It applies to the plugin's requests; AIMP itself opens the stream URLs. |
-| Write a debug log | off | |
-| Check for plugin updates once a day | on | See [Updates](#updates). |
+| Адрес сервера, имя пользователя, пароль | пусто | Например, `https://music.example.com` или `http://192.168.0.10:4533`. |
+| Формат потока | MP3 | «Исходные файлы» передаёт файлы как есть: нужно, если на сервере нет ffmpeg; FLAC, Ogg и Opus AIMP играет сам. Формат, введённый в более ранней версии, остаётся доступным. |
+| Макс. битрейт, кбит/с | 320 | Только для перекодируемых форматов. |
+| Сообщать серверу о прослушанных треках | включено | |
+| Автоматически обновлять медиатеку | включено | |
+| Разрешить самоподписанные сертификаты HTTPS | выключено | Только для своего сервера в доверенной сети. Действует на запросы плагина; ссылки на потоки открывает сам AIMP. |
+| Вести отладочный журнал | выключено | |
+| Проверять обновления плагина раз в сутки | включено | См. [Обновления](#обновления). |
 
-Settings are kept in AIMP's configuration, section `[AIMPSubsonic]`.
+Настройки хранятся в конфигурации AIMP, раздел `[AIMPSubsonic]`.
 
-## FAQ
+## Вопросы и ответы
 
 <details>
-<summary><b>The library is empty</b></summary>
+<summary><b>Медиатека пустая</b></summary>
 
-Press `Test connection` on the settings page: it says in words what went wrong (address, login, certificate, network). If the connection is fine, run `Subsonic → Refresh library`. Still empty? Turn on `Write a debug log`, repeat, and look at `aimp_subsonic.log` (see [Where data is kept](#where-data-is-kept)).
+Нажмите «Проверить подключение» на странице настроек: плагин словами объяснит, что не так (адрес, вход, сертификат, сеть). Если подключение в порядке, выполните `Subsonic → Обновить медиатеку`. Всё ещё пусто? Включите «Вести отладочный журнал», повторите и загляните в `aimp_subsonic.log` (см. [Где хранятся данные](#где-хранятся-данные)).
 </details>
 
 <details>
-<summary><b>Tracks don't play, or stop right away</b></summary>
+<summary><b>Треки не играют или сразу останавливаются</b></summary>
 
-If the server has no ffmpeg it cannot transcode: choose `Original files` as the stream format.
+Без ffmpeg сервер не умеет перекодировать: выберите формат потока «Исходные файлы».
 </details>
 
 <details>
-<summary><b>Playlist entries are grouped under "Radio"</b></summary>
+<summary><b>Tab не переходит на страницу настроек</b></summary>
 
-AIMP groups stream URLs by folder by default, and a URL has none. Playlists made by `Import server playlists` are grouped by album already; for others choose a grouping by album in the playlist's menu.
+Диалог AIMP не переходит по Tab на страницы плагинов. Сначала щёлкните по полю – дальше Tab ходит по странице.
 </details>
 
-<details>
-<summary><b>Tab does not move into the settings page</b></summary>
+## Где хранятся данные
 
-AIMP's dialog does not tab into plugin pages. Click a field first; then Tab moves through the page.
-</details>
+Индекс, обложки, связи плейлистов и журнал (`aimp_subsonic.log`) лежат в папке `aimp_subsonic` внутри профиля AIMP: `%APPDATA%\AIMP\aimp_subsonic` у установленного AIMP, `AIMP\Profile\aimp_subsonic` у переносного. Если туда нельзя писать, используется `%LOCALAPPDATA%\aimp_subsonic`, затем папка самого плагина.
 
-## Where data is kept
+## Чего нет
 
-The index, covers, playlist links and the log (`aimp_subsonic.log`) are in `aimp_subsonic` inside the AIMP profile folder: `%APPDATA%\AIMP\aimp_subsonic` for an installed AIMP, `AIMP\Profile\aimp_subsonic` for a portable one. If that folder cannot be written, `%LOCALAPPDATA%\aimp_subsonic` is used, then the plugin's own folder.
+- Офлайн-копий музыки.
+- Изменения плейлистов и избранного на сервере.
+- Подкастов, интернет-радио, видео, jukebox, закладок.
 
-## Not included
+## Известные ограничения
 
-- Offline copies of the music.
-- Changing anything on the server: playlists, favorites, ratings.
-- Podcasts, internet radio, video, jukebox, bookmarks.
+- Адрес `subsonic://…` относится к серверу, который сейчас указан в настройках. Перешли на сервер с другой медиатекой – импортируйте плейлисты заново.
+- Страница настроек следует масштабу интерфейса AIMP, но не отдельной настройке размера текста.
+- Проверено с AIMP 6.00 x64, AIMP 5.40 x64 и x86, Navidrome 0.65. Сборки для ARM (arm64ec) нет.
 
-## Known limits
-
-- The settings page follows AIMP's interface scale, but not its separate text size option.
-- Tested with AIMP 6.00 x64, AIMP 5.40 x64 and Navidrome 0.65. The x86 build passes the same tests but has not been tried in a running AIMP. There is no ARM (arm64ec) build.
-
-## Build from source
+## Сборка из исходников
 
 <details>
-<summary><b>CMake, C++23, Visual Studio 2022 or newer</b></summary>
+<summary><b>CMake, C++23, Visual Studio 2022 или новее</b></summary>
 
-The official AIMP SDK 6.00 is found in `-DAIMP_SDK_DIR=...`, `%AIMP_SDK_DIR%` or `third_party/aimp_sdk`; otherwise CMake downloads it from aimp.ru and checks its SHA-256.
+Официальный SDK AIMP 6.00 ищется в `-DAIMP_SDK_DIR=...`, `%AIMP_SDK_DIR%` или `third_party/aimp_sdk`; иначе CMake скачивает его с aimp.ru и проверяет SHA-256.
 
 ```powershell
-cmake -S . -B build -A x64          # -A Win32 for 32-bit AIMP
+cmake -S . -B build -A x64          # -A Win32 для 32-битного AIMP
 cmake --build build --config Release --target aimp_subsonic
 ```
 
-Tests need neither AIMP nor a server:
+Тестам не нужны ни AIMP, ни сервер:
 
 ```powershell
 cmake --build build --config Release --target aimp_subsonic_tests
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-`-DAIMP_SUBSONIC_SANITIZE=ON` builds the test programs with AddressSanitizer, and `-DAIMP_SUBSONIC_FUZZ=ON` adds `aimp_subsonic_fuzz`, a libFuzzer target for the parsers with seeds in `tests/fuzz-corpus` (both MSVC x64 only; the plugin DLL is never built with a sanitizer).
+`-DAIMP_SUBSONIC_SANITIZE=ON` собирает тесты с AddressSanitizer, а `-DAIMP_SUBSONIC_FUZZ=ON` добавляет `aimp_subsonic_fuzz` – цель libFuzzer для парсеров с начальными примерами в `tests/fuzz-corpus` (только MSVC x64; сам плагин с санитайзером не собирается).
 
-The version is written once, in `src/Version.h`; `.github/check-version.ps1` checks that `CHANGELOG.md` and a release tag agree with it. Every push is built for x64 and x86 and tested, also under AddressSanitizer and with a fuzzing run; a `v*` tag publishes the zips and the `.aimppack` as a draft release.
+Версия записана в одном месте, в `src/Version.h`; `.github/check-version.ps1` проверяет, что `CHANGELOG.md` и тег релиза с ней совпадают. Каждый push собирается под x64 и x86 и проходит тесты, в том числе под AddressSanitizer и с фаззингом; тег `v*` выкладывает zip-архивы и `.aimppack` как черновик релиза.
 
 </details>
 
-## Credits
+## Благодарности
 
-A fork of these projects, reworked for AIMP 6 and 5.40:
+Форк этих проектов, переработанный для AIMP 6 и 5.40:
 
 - [the-real-ycamblu/AIMP-Subsonic-Plugin](https://github.com/the-real-ycamblu/AIMP-Subsonic-Plugin)
 - [my-world-only-me/AIMP-Subsonic-Plugin](https://github.com/my-world-only-me/AIMP-Subsonic-Plugin)
 
-Thanks to their authors and to everyone whose work those projects build on. Screenshots use the music of the public [Navidrome demo](https://demo.navidrome.org).
+Спасибо их авторам и всем, на чьей работе эти проекты основаны. На снимках – музыка публичного [демо-сервера Navidrome](https://demo.navidrome.org).

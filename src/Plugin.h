@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -14,9 +15,11 @@
 #include "apiAlbumArt.h"
 #include "apiCore.h"
 #include "apiFileManager.h"
+#include "apiLyrics.h"
 #include "apiMenu.h"
 #include "apiMessages.h"
 #include "apiMusicLibrary.h"
+#include "apiPlayer.h"
 #include "apiPlaylists.h"
 #include "apiPlugin.h"
 #include "apiThreading.h"
@@ -31,13 +34,11 @@
 // service, for Music Library thumbnails through the storage (GetForSong).
 class SubsonicAlbumArtProvider : public ComObject<IAIMPExtensionAlbumArtProvider3> {
 public:
-    SubsonicAlbumArtProvider(IAIMPCore* core, LibraryStore* store)
-        : ComObject(IID_IAIMPExtensionAlbumArtProvider3), core_(core), store_(store) {}
-
-    void SetClient(std::shared_ptr<SubsonicClient> client);
+    SubsonicAlbumArtProvider(IAIMPCore* core, LibraryStore* store, ClientSlot* client)
+        : ComObject(IID_IAIMPExtensionAlbumArtProvider3), core_(core), store_(store), client_(client) {}
 
     HRESULT WINAPI Get(IAIMPFileInfo* FileInfo, IAIMPAlbumArtRequest* Request, IAIMPImageContainer** Image) override;
-    DWORD WINAPI GetCategory() override { return AIMP_ALBUMART_PROVIDER_CATEGORY_INTERNET; }
+    DWORD WINAPI GetCategory() override { return AIMP_ALBUMART_PROVIDER_CATEGORY_FILE; }
 
     HRESULT GetForSong(const std::wstring& songId, IAIMPAlbumArtRequest* request, IAIMPImageContainer** image);
 
@@ -46,12 +47,39 @@ private:
 
     ComPtr<IAIMPCore> core_;
     LibraryStore* store_;
-    std::mutex mutex_;
-    std::shared_ptr<SubsonicClient> client_;
+    ClientSlot* client_;
     std::mutex downloadMutex_;
 };
 
-// Gives AIMP the tags of Subsonic stream URLs straight from the local index.
+// Turns the address of a Subsonic track into a stream URL when AIMP opens it, on whatever thread that is.
+// Stream URLs kept by version 2.0 and older get today's address, password and format the same way.
+class SubsonicPlayerHook : public ComObject<IAIMPExtensionPlayerHook> {
+public:
+    SubsonicPlayerHook(LibraryStore* store, ClientSlot* client)
+        : ComObject(IID_IAIMPExtensionPlayerHook), store_(store), client_(client) {}
+
+    HRESULT WINAPI OnCheckURL(IAIMPString* URL, BOOL* Handled) override;
+
+private:
+    LibraryStore* store_;
+    ClientSlot* client_;
+};
+
+// The words of Subsonic tracks, timed if the server has them so. AIMP asks from a worker thread.
+class SubsonicLyricsProvider : public ComObject<IAIMPExtensionLyricsProvider> {
+public:
+    SubsonicLyricsProvider(IAIMPCore* core, ClientSlot* client)
+        : ComObject(IID_IAIMPExtensionLyricsProvider), core_(core), client_(client) {}
+
+    HRESULT WINAPI Get(IAIMPTaskOwner* Owner, IAIMPFileInfo* FileInfo, DWORD Flags, IAIMPLyrics* Lyrics) override;
+    DWORD WINAPI GetCategory() override { return AIMP_LYRICS_PROVIDER_CATEGORY_FILE; }
+
+private:
+    ComPtr<IAIMPCore> core_;
+    ClientSlot* client_;
+};
+
+// Gives AIMP the tags of Subsonic tracks straight from the local index.
 // It never goes to the network: AIMP calls it for every file it lists.
 class SubsonicFileInfoProvider : public ComObject<IAIMPExtensionFileInfoProvider> {
 public:
@@ -76,13 +104,15 @@ class SubsonicMusicLibraryStorage :
     public IAIMPMLDataProvider,
     public IAIMPMLGroupingTreeDataProvider,
     public IAIMPMLAlbumArtProvider2,
+    public IAIMPMLDataStorageCommandUserMark,
     public ComBase {
 public:
-    SubsonicMusicLibraryStorage(IAIMPCore* core, LibraryStore* store, SubsonicAlbumArtProvider* covers);
+    using Rate = std::function<void(const std::wstring& songId, int rating)>;
+    SubsonicMusicLibraryStorage(IAIMPCore* core, LibraryStore* store, ClientSlot* client, SubsonicAlbumArtProvider* covers, Rate rate)
+        : core_(core), store_(store), client_(client), covers_(covers), rate_(std::move(rate)) {}
 
-    void SetClient(std::shared_ptr<SubsonicClient> client);
     // Shown instead of an empty table, e.g. while the first index is loading.
-    void SetRefreshing(bool refreshing);
+    void SetRefreshing(bool refreshing) { refreshing_ = refreshing; }
     // Main thread only: makes AIMP reload the tree and the table.
     void NotifyChanged();
     // Removes the grouping 1.x left in AIMP's saved view; AIMP would otherwise
@@ -127,17 +157,19 @@ public:
     // IAIMPMLAlbumArtProvider2: covers for the thumbnail and group views of the library
     HRESULT WINAPI Get(IAIMPObjectList* Fields, VarValue* Values, IAIMPAlbumArtRequest* Request, IAIMPImageContainer** Image) override;
 
+    // IAIMPMLDataStorageCommandUserMark: the user rated a track in the library
+    HRESULT WINAPI SetMark(REFVARVALUE ID, const DOUBLE Value) override;
+
 private:
     ComPtr<IAIMPMLDataField> CreateField(const wchar_t* name, int type, int flags);
-    std::shared_ptr<SubsonicClient> Client() const;
 
     ComPtr<IAIMPCore> core_;
     LibraryStore* store_;
+    ClientSlot* client_;
     ComPtr<SubsonicAlbumArtProvider> covers_;
+    Rate rate_;
     ComPtr<IAIMPMLDataStorageManager> manager_;
-    mutable std::mutex mutex_;
-    std::shared_ptr<SubsonicClient> client_;
-    bool refreshing_{false};
+    std::atomic<bool> refreshing_{false};
 };
 
 class AimpSubsonicPlugin final : public IAIMPPlugin, public IAIMPMessageHook, public ComBase {
@@ -176,6 +208,12 @@ private:
     void OnRefreshFinished(RefreshReason reason, bool ok, bool changed, const std::wstring& error);
     void SyncPlaylists(bool createMissing, int* created, int* updated);
     void OnPlaybackEvent(bool started);
+    // Sends the plays the server has not confirmed yet.
+    void SendPlays();
+    void RateTrack(const std::wstring& songId, int rating);
+    // The play queue the server keeps for all of the user's players.
+    void TakeQueue();
+    void SendQueue();
     void StopConnectionTest();
     // Asks GitHub for a newer release: on its own at most once a day and only if the setting allows,
     // at once when the user asks (`manual`), who then also hears about "nothing new" and failures.
@@ -188,7 +226,11 @@ private:
     ComPtr<IAIMPServiceMessageDispatcher> dispatcher_;
     SubsonicConfig config_;
     std::shared_ptr<SubsonicClient> client_; // null until the server is configured
+    ClientSlot currentClient_;               // the same one, for other threads
     LibraryStore store_;
+    PendingPlays plays_;
+    std::mutex ratingsMutex_;
+    std::vector<std::pair<std::wstring, int>> ratings_; // given in AIMP, not sent yet
     Worker worker_;
     std::shared_ptr<SubsonicClient> testClient_;
     std::thread testThread_;
@@ -200,7 +242,6 @@ private:
     std::vector<ComPtr<IAIMPMenuItem>> updateMenuItems_; // hidden until there is an update
     ComPtr<SubsonicMusicLibraryStorage> musicLibrary_;
     ComPtr<SubsonicAlbumArtProvider> albumArt_;
-    ComPtr<SubsonicFileInfoProvider> fileInfo_;
     ComPtr<SubsonicOptionsFrame> optionsFrame_;
     std::vector<ComPtr<IUnknown>> extensions_;
     // Main-thread tasks may outlive Finalize(); they check this flag before touching the plugin.

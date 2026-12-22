@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 #include <unordered_set>
 
@@ -22,7 +23,7 @@ const wchar_t* kFieldNode = L"SubsonicNode";
 
 enum class Field {
     Unknown, Id, FileName, FileSize, Duration, Title, Artist, Album, AlbumArtist, Genre, Year,
-    TrackNumber, DiskNumber, Format, UserMark, Bitrate, Added, Node,
+    TrackNumber, DiskNumber, Format, UserMark, Bitrate, Added, PlaybackCount, LastPlayback, Node,
 };
 
 struct FieldDef {
@@ -51,6 +52,8 @@ const FieldDef kFields[] = {
     { AIMPML_RESERVED_FIELD_USERMARK, Field::UserMark, AIMPML_FIELDTYPE_INT32, 0 },
     { L"Bitrate", Field::Bitrate, AIMPML_FIELDTYPE_INT32, 0 },
     { L"Added", Field::Added, AIMPML_FIELDTYPE_DATETIME, 0 },
+    { L"PlaybackCount", Field::PlaybackCount, AIMPML_FIELDTYPE_INT32, 0 },
+    { L"LastPlayback", Field::LastPlayback, AIMPML_FIELDTYPE_DATETIME, 0 },
     { kFieldNode, Field::Node, AIMPML_FIELDTYPE_STRING,
         AIMPML_FIELDFLAG_INTERNAL | AIMPML_FIELDFLAG_GROUPING | AIMPML_FIELDFLAG_FILTERING },
 };
@@ -329,9 +332,8 @@ const wchar_t* RootCaption(const std::wstring& token) {
 // Table rows. Keeps the index snapshot alive for as long as AIMP reads from it.
 class TrackSelection final : public ComObject<IAIMPMLDataProviderSelection> {
 public:
-    TrackSelection(LibraryIndexPtr index, std::shared_ptr<SubsonicClient> client,
-        std::vector<Field> fields, std::vector<const TrackInfo*> rows)
-        : ComObject(IID_IAIMPMLDataProviderSelection), index_(std::move(index)), client_(std::move(client)),
+    TrackSelection(LibraryIndexPtr index, std::vector<Field> fields, std::vector<const TrackInfo*> rows)
+        : ComObject(IID_IAIMPMLDataProviderSelection), index_(std::move(index)),
           fields_(std::move(fields)), rows_(std::move(rows)) {
     }
 
@@ -339,6 +341,7 @@ public:
         switch (FieldAt(FieldIndex)) {
         case Field::Duration: return Row().durationSeconds;
         case Field::Added: return IsoToOleDate(Row().created);
+        case Field::LastPlayback: return IsoToOleDate(Row().played);
         default: return static_cast<DOUBLE>(GetValueAsInt64(FieldIndex));
         }
     } catch (...) {
@@ -358,6 +361,7 @@ public:
         case Field::Year: return track.year;
         case Field::UserMark: return track.rating;
         case Field::Bitrate: return track.bitRate;
+        case Field::PlaybackCount: return track.playCount;
         case Field::TrackNumber: return track.trackNumber;
         case Field::DiskNumber: return track.discNumber;
         default: return 0;
@@ -373,12 +377,13 @@ public:
             buffer_ = track.id + L"#" + std::to_wstring(row_);
             break;
         case Field::FileName:
-            buffer_ = client_ ? client_->BuildStreamUrl(track.id) : std::wstring();
+            buffer_ = PlaylistBridge::TrackUri(track);
             break;
         case Field::Duration: buffer_ = NumberOrEmpty(track.durationSeconds); break;
         case Field::FileSize: buffer_ = track.size > 0 ? std::to_wstring(track.size) : std::wstring(); break;
         case Field::UserMark: buffer_ = NumberOrEmpty(track.rating); break;
         case Field::Bitrate: buffer_ = NumberOrEmpty(track.bitRate); break;
+        case Field::PlaybackCount: buffer_ = NumberOrEmpty(track.playCount); break;
         default: buffer_ = TrackFieldText(track, field); break;
         }
         if (Length) {
@@ -403,7 +408,6 @@ private:
     }
 
     LibraryIndexPtr index_;
-    std::shared_ptr<SubsonicClient> client_;
     std::vector<Field> fields_;
     std::vector<const TrackInfo*> rows_; // never empty
     size_t row_{0};
@@ -495,25 +499,6 @@ std::wstring SelectedNode(IAIMPMLGroupingTreeSelection* selection) {
 
 } // namespace
 
-SubsonicMusicLibraryStorage::SubsonicMusicLibraryStorage(IAIMPCore* core, LibraryStore* store, SubsonicAlbumArtProvider* covers)
-    : core_(core), store_(store), covers_(covers) {
-}
-
-void SubsonicMusicLibraryStorage::SetClient(std::shared_ptr<SubsonicClient> client) {
-    std::lock_guard lock(mutex_);
-    client_ = std::move(client);
-}
-
-std::shared_ptr<SubsonicClient> SubsonicMusicLibraryStorage::Client() const {
-    std::lock_guard lock(mutex_);
-    return client_;
-}
-
-void SubsonicMusicLibraryStorage::SetRefreshing(bool refreshing) {
-    std::lock_guard lock(mutex_);
-    refreshing_ = refreshing;
-}
-
 void SubsonicMusicLibraryStorage::NotifyChanged() {
     if (manager_) {
         manager_->Changed();
@@ -559,6 +544,8 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::QueryInterface(REFIID riid, void** p
         *ppvObject = static_cast<IAIMPMLGroupingTreeDataProvider*>(this);
     } else if (riid == IID_IAIMPMLAlbumArtProvider2) {
         *ppvObject = static_cast<IAIMPMLAlbumArtProvider2*>(this);
+    } else if (riid == IID_IAIMPMLDataStorageCommandUserMark) {
+        *ppvObject = static_cast<IAIMPMLDataStorageCommandUserMark*>(this);
     } else {
         *ppvObject = nullptr;
         return E_NOINTERFACE;
@@ -690,6 +677,15 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::Get(IAIMPObjectList* Fields, VarValu
     return E_FAIL;
 }
 
+HRESULT WINAPI SubsonicMusicLibraryStorage::SetMark(REFVARVALUE ID, const DOUBLE Value) try {
+    const std::wstring rowId = VariantToWString(ID);
+    rate_(rowId.substr(0, rowId.rfind(L'#')), std::clamp(static_cast<int>(std::lround(Value)), 0, 5));
+    return S_OK;
+} catch (...) {
+    LogCurrentException("SubsonicMusicLibraryStorage::SetMark");
+    return E_FAIL;
+}
+
 HRESULT WINAPI SubsonicMusicLibraryStorage::GetGroupingPresets(int Schema, IAIMPMLGroupingPresets* Presets) try {
     if (!Presets) {
         return E_POINTER;
@@ -729,7 +725,6 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
     CollectConditions(Filter, query, query.filter);
 
     const LibraryIndexPtr index = store_->Get();
-    const std::shared_ptr<SubsonicClient> client = Client();
 
     // With nothing selected the table shows the whole library, so search works everywhere.
     auto rows = index->Search(index->NodeTracks(query.node.empty() ? NodeToken::Tracks : query.node), query.search);
@@ -740,16 +735,12 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
     IUnknown* result = nullptr;
     if (rows.empty()) {
         // AIMP shows a returned string in place of the table.
-        const wchar_t* hint;
-        {
-            std::lock_guard lock(mutex_);
-            hint = !index->tracks.empty() ? Tr(L"Nothing found", L"Ничего не найдено", L"未找到内容")
-                : !client_ ? Tr(L"Set up the server in Options \x2192 Plugins \x2192 Subsonic",
-                    L"Укажите сервер в настройках: Плагины \x2192 Subsonic", L"请在 选项 \x2192 插件 \x2192 Subsonic 中配置服务器")
-                : refreshing_ ? Tr(L"Loading the library\x2026", L"Загрузка медиатеки\x2026", L"正在加载音乐库\x2026")
-                : Tr(L"The library is empty or the server is unreachable",
-                    L"Медиатека пуста или сервер недоступен", L"音乐库为空或无法连接服务器");
-        }
+        const wchar_t* hint = !index->tracks.empty() ? Tr(L"Nothing found", L"Ничего не найдено", L"未找到内容")
+            : !client_->load() ? Tr(L"Set up the server in Options \x2192 Plugins \x2192 Subsonic",
+                L"Укажите сервер в настройках: Плагины \x2192 Subsonic", L"请在 选项 \x2192 插件 \x2192 Subsonic 中配置服务器")
+            : refreshing_ ? Tr(L"Loading the library\x2026", L"Загрузка медиатеки\x2026", L"正在加载音乐库\x2026")
+            : Tr(L"The library is empty or the server is unreachable",
+                L"Медиатека пуста или сервер недоступен", L"音乐库为空或无法连接服务器");
         result = MakeAimpString(core_.Get(), hint).Detach();
     } else if (distinctValues) {
         // First seen first among values that differ only in case, so the list never reshuffles.
@@ -763,7 +754,7 @@ HRESULT WINAPI SubsonicMusicLibraryStorage::GetData(IAIMPObjectList* Fields, IAI
         std::ranges::stable_sort(values, [](const std::wstring& a, const std::wstring& b) { return CompareText(a, b) < 0; });
         result = static_cast<IAIMPMLDataProviderSelection*>(new ValueSelection(std::move(values)));
     } else {
-        result = static_cast<IAIMPMLDataProviderSelection*>(new TrackSelection(index, client, fields, std::move(rows)));
+        result = static_cast<IAIMPMLDataProviderSelection*>(new TrackSelection(index, fields, std::move(rows)));
     }
 
     if (IsDebugLoggingEnabled()) {

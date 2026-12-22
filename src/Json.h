@@ -22,6 +22,9 @@ struct TrackInfo {
     int trackNumber{0};
     int discNumber{0};
     int rating{0};
+    int playCount{0};
+    std::wstring played; // when last, ISO-8601
+    std::optional<double> trackGain, trackPeak, albumGain, albumPeak; // ReplayGain, if the server knows it
     long long size{0};
     bool starred{false};
 };
@@ -61,4 +64,10 @@ std::vector<std::string> JsonGetObjects(const std::string& json, const std::stri
 std::vector<TrackInfo> ParseTrackArray(const std::string& json, const std::string& key);
 std::vector<TrackInfo> ParseAlbumTracks(const std::string& json);
 std::vector<PlaylistInfo> ParsePlaylists(const std::string& json, const std::string& key);
+// The words of a song from a getLyricsBySongId answer: LRC if the lines are timed, plain text if not, empty if there are none.
+struct LyricsText {
+    bool synced{false};
+    std::wstring text;
+};
+LyricsText ParseLyrics(const std::string& json);
 std::vector<AlbumInfo> ParseAlbums(const std::string& json, const std::string& key);

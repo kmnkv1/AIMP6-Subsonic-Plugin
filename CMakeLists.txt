@@ -81,6 +81,7 @@ endfunction()
 
 add_library(aimp_subsonic SHARED
   ${_logic_sources}
+  src/Extensions.cpp
   src/MusicLibrary.cpp
   src/Options.cpp
   src/Plugin.cpp

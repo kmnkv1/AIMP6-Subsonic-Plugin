@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     # AIMP 6 ships for x86, x86-64 and arm64ec. x64 and x86 are built and tested here;
-    # only the x64 build has been tried in a running AIMP. arm64ec is not built.
+    # arm64ec is not built.
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -51,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path stage\aimp_subsonic | Out-Null
-          Copy-Item build\Release\aimp_subsonic.dll, README.md, README.ru.md, CHANGELOG.md stage\aimp_subsonic\
+          Copy-Item build\Release\aimp_subsonic.dll, README.md, README.en.md, CHANGELOG.md stage\aimp_subsonic\
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

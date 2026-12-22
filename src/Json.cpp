@@ -1,8 +1,10 @@
 #include "Json.h"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <format>
 #include <string_view>
 #include <utility>
 
@@ -175,9 +177,9 @@ std::optional<std::string> StringAt(std::string_view text, std::optional<size_t>
     return value;
 }
 
-template <typename Int>
-std::optional<Int> IntAt(std::string_view text, std::optional<size_t> pos) {
-    Int value{};
+template <typename Number>
+std::optional<Number> NumberAt(std::string_view text, std::optional<size_t> pos) {
+    Number value{};
     if (!pos || std::from_chars(text.data() + *pos, text.data() + text.size(), value).ec != std::errc()) {
         return std::nullopt;
     }
@@ -312,7 +314,8 @@ public:
         return Utf8ToWideString(String(key).value_or(fallback));
     }
     template <typename Int = int>
-    Int Number(std::string_view key) const { return IntAt<Int>(text_, Find(key)).value_or(0); }
+    Int Number(std::string_view key) const { return NumberAt<Int>(text_, Find(key)).value_or(0); }
+    std::optional<double> Fraction(std::string_view key) const { return NumberAt<double>(text_, Find(key)); }
     std::vector<std::wstring> WideArray(std::string_view key) const {
         std::vector<std::wstring> result;
         for (const auto& value : StringArrayAt(text_, Find(key))) {
@@ -357,7 +360,7 @@ std::optional<std::string> JsonGetString(const std::string& text, const std::str
 }
 
 std::optional<int> JsonGetInt(const std::string& text, const std::string& key) {
-    return IntAt<int>(text, FindKeyValue(text, key));
+    return NumberAt<int>(text, FindKeyValue(text, key));
 }
 
 std::vector<std::string> JsonGetStringArray(const std::string& text, const std::string& key) {
@@ -395,11 +398,52 @@ std::vector<TrackInfo> ParseTrackArray(const std::string& json, const std::strin
         track.discNumber = object.Number("discNumber");
         track.rating = object.Number("userRating");
         track.size = object.Number<long long>("size");
+        track.playCount = object.Number("playCount");
+        track.played = object.Wide("played");
+        if (const auto gain = object.Find("replayGain")) {
+            if (const auto length = BalancedLength(object.Text(), *gain, '{')) {
+                const Object values(object.Text().substr(*gain, *length));
+                // Navidrome says 0 for a track without a gain; AIMP may still find one in the file.
+                if (values.Fraction("trackGain").value_or(0) != 0) {
+                    track.trackGain = values.Fraction("trackGain");
+                    track.trackPeak = values.Fraction("trackPeak");
+                }
+                if (values.Fraction("albumGain").value_or(0) != 0) {
+                    track.albumGain = values.Fraction("albumGain");
+                    track.albumPeak = values.Fraction("albumPeak");
+                }
+            }
+        }
         const auto starred = object.Find("starred"); // a timestamp, or true on some servers
         track.starred = starred && (object.String("starred") || object.Text().substr(*starred, 4) == "true");
         tracks.push_back(std::move(track));
     }
     return tracks;
+}
+
+LyricsText ParseLyrics(const std::string& json) {
+    LyricsText best;
+    for (const auto& version : ExtractObjectsForKey(json, "structuredLyrics")) {
+        LyricsText lyrics{ .synced = true };
+        const int offset = Object(version).Number("offset"); // positive: the lines come sooner
+        const auto lines = ExtractObjectsForKey(version, "line");
+        for (const auto& text : lines) {
+            lyrics.synced &= Object(text).Find("start").has_value();
+        }
+        for (const auto& text : lines) {
+            const Object line(text);
+            if (lyrics.synced) {
+                const int time = std::max(0, line.Number("start") - offset);
+                lyrics.text += std::format(L"[{:02}:{:02}.{:02}]", time / 60000, time / 1000 % 60, time / 10 % 100);
+            }
+            lyrics.text += line.Wide("value") + L"\r\n";
+        }
+        // The server may hold several versions: the first timed one, or else the first.
+        if (!lines.empty() && (best.text.empty() || (lyrics.synced && !best.synced))) {
+            best = std::move(lyrics);
+        }
+    }
+    return best;
 }
 
 std::vector<TrackInfo> ParseAlbumTracks(const std::string& json) {

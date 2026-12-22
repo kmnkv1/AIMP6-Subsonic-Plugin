@@ -197,6 +197,28 @@ void TestFuzzerFindings() {
     Expect(albums.size() == 1 && albums[0].id == L"al1", "a stray brace in an album list ends the list");
 }
 
+void TestPlaysAndReplayGain() {
+    const auto tracks = ParseTrackArray(R"({"song":[
+        {"id":"a","title":"A","playCount":153,"played":"2026-12-18T00:14:11.5Z","replayGain":{"trackGain":-9.9,"albumGain":-7.97,"trackPeak":0.86455,"albumPeak":1.536296}},
+        {"id":"b","title":"B","replayGain":{"trackGain":0,"albumGain":0,"trackPeak":1,"albumPeak":1}}]})", "song");
+    Expect(tracks.size() == 2, "two songs");
+    Expect(tracks.size() == 2 && tracks[0].playCount == 153 && tracks[0].played == L"2026-12-18T00:14:11.5Z", "play count and last play");
+    Expect(tracks.size() == 2 && tracks[0].trackGain == -9.9 && tracks[0].albumPeak == 1.536296, "ReplayGain");
+    Expect(tracks.size() == 2 && !tracks[1].trackGain && !tracks[1].albumPeak && tracks[1].playCount == 0, "zero stands for an unknown gain");
+}
+
+void TestLyrics() {
+    const auto timed = ParseLyrics(R"({"lyricsList":{"structuredLyrics":[
+        {"lang":"eng","synced":false,"line":[{"value":"plain"}]},
+        {"lang":"eng","synced":true,"line":[{"start":0,"value":"One \"1\""},{"start":65430,"value":""},{"start":-5,"value":"Three"}]}]}})");
+    Expect(timed.synced && timed.text == L"[00:00.00]One \"1\"\r\n[01:05.43]\r\n[00:00.00]Three\r\n", "timed lyrics win and become LRC");
+    Expect(ParseLyrics(R"({"structuredLyrics":[{"offset":-500,"synced":true,"line":[{"start":1000,"value":"Later"}]}]})").text == L"[00:01.50]Later\r\n",
+        "the offset moves the lines");
+    const auto plain = ParseLyrics(R"({"structuredLyrics":[{"synced":false,"line":[{"value":"One"},{"value":"Two"}]}]})");
+    Expect(!plain.synced && plain.text == L"One\r\nTwo\r\n", "plain lyrics stay plain");
+    Expect(ParseLyrics(R"({"subsonic-response":{"status":"ok","lyricsList":{}}})").text.empty(), "a track without lyrics");
+}
+
 } // namespace
 
 // Run by LogicTests.cpp.
@@ -209,6 +231,8 @@ int JsonTests() {
     TestPlaylistEntries();
     TestStatusLookupStaysDeep();
     TestFuzzerFindings();
+    TestPlaysAndReplayGain();
+    TestLyrics();
 
     if (g_ok) {
         std::cout << "All Navidrome JSON parser tests passed.\n";

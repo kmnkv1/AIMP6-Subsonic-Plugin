@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <ranges>
+#include <set>
 
 #include <windows.h>
 #include <shellapi.h>
@@ -82,17 +84,17 @@ void SavePlaylistLinks(const std::filesystem::path& path, const std::map<std::ws
     file << "{\"version\":1,\"serverIds\":[" << serverIds << "],\"aimpIds\":[" << aimpIds << "]}";
 }
 
-std::vector<std::wstring> PlaylistSongIds(IAIMPPlaylist* playlist) {
-    std::vector<std::wstring> ids;
+std::vector<std::wstring> PlaylistFiles(IAIMPPlaylist* playlist) {
+    std::vector<std::wstring> files;
     const int count = playlist->GetItemCount();
-    ids.reserve(count);
+    files.reserve(count);
     for (int i = 0; i < count; ++i) {
         ComPtr<IAIMPPlaylistItem> item;
         if (SUCCEEDED(playlist->GetItem(i, IID_IAIMPPlaylistItem, &item)) && item) {
-            ids.push_back(PlaylistBridge::ExtractSubsonicSongId(PropertyString(item.Get(), AIMP_PLAYLISTITEM_PROPID_FILENAME)));
+            files.push_back(PropertyString(item.Get(), AIMP_PLAYLISTITEM_PROPID_FILENAME));
         }
     }
-    return ids;
+    return files;
 }
 
 // Lets go of each pointer, left to right.
@@ -103,8 +105,58 @@ void ReleaseAll(Pointers&... pointers) {
 
 // A playlist that holds anything but Subsonic tracks is the user's own: never rewrite it.
 bool HasForeignItems(IAIMPPlaylist* playlist) {
-    const auto ids = PlaylistSongIds(playlist);
-    return std::find(ids.begin(), ids.end(), std::wstring()) != ids.end();
+    return std::ranges::any_of(PlaylistFiles(playlist), [](const std::wstring& file) { return PlaylistBridge::ExtractSubsonicSongId(file).empty(); });
+}
+
+std::wstring PlaylistId(IAIMPPlaylist* playlist) {
+    return PropertyString(As<IAIMPPropertyList>(playlist, IID_IAIMPPropertyList).Get(), AIMP_PLAYLIST_PROPID_ID);
+}
+
+// The loaded playlist of that name if it holds nothing but Subsonic tracks and is not one of `taken`, or a new one.
+ComPtr<IAIMPPlaylist> PlaylistByName(IAIMPCore* core, IAIMPServicePlaylistManager* manager, const std::wstring& name,
+    const std::set<std::wstring>& taken, bool* isNew) {
+    ComPtr<IAIMPPlaylist> playlist;
+    const auto aimpName = MakeAimpString(core, name);
+    if (SUCCEEDED(manager->GetLoadedPlaylistByName(aimpName.Get(), &playlist)) && playlist &&
+        !taken.contains(PlaylistId(playlist.Get())) && !HasForeignItems(playlist.Get())) {
+        return playlist;
+    }
+    playlist.Reset();
+    *isNew = SUCCEEDED(manager->CreatePlaylist(aimpName.Get(), FALSE, &playlist)) && playlist;
+    if (const auto props = As<IAIMPPropertyList>(playlist.Get(), IID_IAIMPPropertyList); *isNew && props) {
+        // AIMP groups by folder by default, which puts every stream under "Radio".
+        props->SetValueAsInt32(AIMP_PLAYLIST_PROPID_GROUPPING_OVERRIDEN, 1);
+        SetPropertyString(core, props.Get(), AIMP_PLAYLIST_PROPID_GROUPPING_TEMPLATE, L"%Album");
+    }
+    return playlist;
+}
+
+void FillPlaylist(IAIMPCore* core, IAIMPPlaylist* playlist, const std::vector<const TrackInfo*>& tracks) {
+    const auto list = Create<IAIMPObjectList>(core, IID_IAIMPObjectList);
+    for (const TrackInfo* track : tracks) {
+        if (const auto info = Create<IAIMPFileInfo>(core, IID_IAIMPFileInfo)) {
+            PlaylistBridge::SetFileInfo(core, info.Get(), PlaylistBridge::TrackUri(*track), *track);
+            list->Add(info.Get());
+        }
+    }
+    playlist->BeginUpdate();
+    playlist->DeleteAll();
+    if (list->GetCount() > 0) {
+        playlist->AddList(list.Get(), AIMP_PLAYLIST_ADD_FLAGS_NOCHECKFORMAT | AIMP_PLAYLIST_ADD_FLAGS_FILEINFO |
+            AIMP_PLAYLIST_ADD_FLAGS_NOTHREADING, -1);
+    }
+    playlist->EndUpdate();
+}
+
+// The tracks of the list the index knows, in the list's order.
+std::vector<const TrackInfo*> FindTracks(const LibraryIndex& index, const std::vector<std::wstring>& songIds) {
+    std::vector<const TrackInfo*> tracks;
+    for (const auto& songId : songIds) {
+        if (const TrackInfo* track = index.FindTrack(songId)) {
+            tracks.push_back(track);
+        }
+    }
+    return tracks;
 }
 
 } // namespace
@@ -134,7 +186,7 @@ TChar* WINAPI AimpSubsonicPlugin::InfoGet(int Index) {
     case AIMP_PLUGIN_INFO_NAME:
         return const_cast<TChar*>(L"AIMP Subsonic " AIMP_SUBSONIC_VERSION);
     case AIMP_PLUGIN_INFO_AUTHOR:
-        return const_cast<TChar*>(L"Astra");
+        return const_cast<TChar*>(L"kmnkv1");
     // English only, like AIMP's own plugins: AIMP asks before Initialize, when the UI language is not known yet.
     case AIMP_PLUGIN_INFO_SHORT_DESCRIPTION:
         return const_cast<TChar*>(L"Navidrome / Subsonic library inside AIMP.");
@@ -175,14 +227,20 @@ HRESULT WINAPI AimpSubsonicPlugin::Initialize(IAIMPCore* Core) try {
     }
 
     tracker_ = std::make_unique<PlaybackTracker>([this](const std::wstring& songId, bool submission) {
-        if (config_.scrobble && client_) {
-            worker_.Post([client = client_, songId, submission] { client->Scrobble(songId, submission); });
+        if (!config_.scrobble || !client_) {
+            return;
+        }
+        if (submission) {
+            plays_.Add(songId, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+            SendPlays();
+        } else {
+            worker_.Post([client = client_, songId] { client->NowPlaying(songId); });
         }
     });
 
-    albumArt_.Attach(new SubsonicAlbumArtProvider(Core, &store_));
-    musicLibrary_.Attach(new SubsonicMusicLibraryStorage(Core, &store_, albumArt_.Get()));
-    fileInfo_.Attach(new SubsonicFileInfoProvider(Core, &store_));
+    albumArt_.Attach(new SubsonicAlbumArtProvider(Core, &store_, &currentClient_));
+    musicLibrary_.Attach(new SubsonicMusicLibraryStorage(Core, &store_, &currentClient_, albumArt_.Get(),
+        [this](const std::wstring& songId, int rating) { RateTrack(songId, rating); }));
     optionsFrame_.Attach(new SubsonicOptionsFrame(Core,
         [this](const SubsonicConfig& config) { ApplyConfig(config); },
         [this](const SubsonicConfig& config, SubsonicOptionsFrame::TestDone done) { TestConnection(config, std::move(done)); },
@@ -195,7 +253,14 @@ HRESULT WINAPI AimpSubsonicPlugin::Initialize(IAIMPCore* Core) try {
 
     RegisterExtension(IID_IAIMPServiceMusicLibrary, static_cast<IAIMPMLExtensionDataStorage*>(musicLibrary_.Get()));
     RegisterExtension(IID_IAIMPServiceAlbumArt, albumArt_.Get());
-    RegisterExtension(IID_IAIMPServiceFileInfo, fileInfo_.Get());
+    const auto add = [this](REFIID service, IUnknown* extension) {
+        ComPtr<IUnknown> owner;
+        owner.Attach(extension);
+        RegisterExtension(service, extension);
+    };
+    add(IID_IAIMPServiceFileInfo, new SubsonicFileInfoProvider(Core, &store_));
+    add(IID_IAIMPServicePlayer, new SubsonicPlayerHook(&store_, &currentClient_));
+    add(IID_IAIMPServiceLyrics, new SubsonicLyricsProvider(Core, &currentClient_));
     RegisterExtension(IID_IAIMPServiceOptionsDialog, optionsFrame_.Get());
     RegisterMenu();
 
@@ -204,6 +269,7 @@ HRESULT WINAPI AimpSubsonicPlugin::Initialize(IAIMPCore* Core) try {
             if (config_.autoRefresh) {
                 RefreshLibrary(RefreshReason::Automatic);
             }
+            SendPlays();
             CheckForUpdates(false);
         });
     }, kAutoRefreshInterval);
@@ -234,7 +300,7 @@ HRESULT WINAPI AimpSubsonicPlugin::Finalize() try {
     }
     extensions_.clear();
     updateMenuItems_.clear();
-    ReleaseAll(optionsFrame_, fileInfo_, albumArt_, musicLibrary_, threads_, tracker_, client_, core_);
+    ReleaseAll(optionsFrame_, albumArt_, musicLibrary_, threads_, tracker_, client_, core_);
     return S_OK;
 } catch (...) {
     LogCurrentException("AimpSubsonicPlugin::Finalize");
@@ -309,8 +375,9 @@ void AimpSubsonicPlugin::ApplyConfig(const SubsonicConfig& config) {
     LogInfo(L"AIMP Subsonic " AIMP_SUBSONIC_VERSION L". Server=" + config.serverUrl +
         L", StreamFormat=" + config.streamFormat + L", Data=" + DataDirectory().wstring());
 
-    musicLibrary_->SetClient(client_);
-    albumArt_->SetClient(client_);
+    currentClient_ = client_;
+    plays_.Open(DataDirectory() / L"cache" / L"metadata" / ((client_ ? client_->MetadataCacheKey() : L"none") + L".plays.txt"));
+    SendPlays();
     if (loaded_) {
         // Settings were changed while AIMP is running.
         musicLibrary_->NotifyChanged();
@@ -358,11 +425,12 @@ void AimpSubsonicPlugin::RefreshLibrary(RefreshReason reason) {
     }
     refreshRunning_ = true;
     musicLibrary_->SetRefreshing(true);
-    worker_.Post([this, reason, client = client_, previous = store_.Get()] {
+    worker_.Post([this, reason, client = client_] {
         std::wstring error;
         bool ok = false;
         bool changed = false;
         try {
+            const LibraryIndexPtr previous = store_.Get();
             auto index = FetchLibraryIndex(*client, previous.get(), reason == RefreshReason::Manual, &error);
             ok = index != nullptr;
             changed = ok && store_.Publish(std::move(index), client->MetadataCacheKey());
@@ -427,6 +495,14 @@ void AimpSubsonicPlugin::SyncPlaylists(bool createMissing, int* created, int* up
     auto links = LoadPlaylistLinks(linksPath);
     const auto savedLinks = links;
     const LibraryIndexPtr index = store_.Get();
+    // Server playlists may share a name; each gets an AIMP playlist of its own.
+    std::set<std::wstring> taken;
+    for (const auto& serverPlaylist : index->playlists) {
+        if (const auto link = links.find(serverPlaylist.id); link != links.end()) {
+            taken.insert(link->second);
+        }
+    }
+    std::set<std::wstring> done;
 
     for (const auto& serverPlaylist : index->playlists) {
         const auto link = links.find(serverPlaylist.id);
@@ -434,27 +510,14 @@ void AimpSubsonicPlugin::SyncPlaylists(bool createMissing, int* created, int* up
             continue;
         }
         ComPtr<IAIMPPlaylist> playlist;
-        if (link != links.end()) {
+        if (link != links.end() && !done.contains(link->second)) {
             if (const auto id = MakeAimpString(core_.Get(), link->second)) {
                 manager->GetLoadedPlaylistByID(id.Get(), &playlist);
             }
         }
         bool isNew = false;
         if (!playlist && createMissing) {
-            if (const auto name = MakeAimpString(core_.Get(), serverPlaylist.name.empty() ? serverPlaylist.id : serverPlaylist.name)) {
-                if (SUCCEEDED(manager->GetLoadedPlaylistByName(name.Get(), &playlist)) && playlist && HasForeignItems(playlist.Get())) {
-                    playlist.Reset();
-                }
-                if (!playlist) {
-                    isNew = SUCCEEDED(manager->CreatePlaylist(name.Get(), FALSE, &playlist)) && playlist;
-                    const auto props = As<IAIMPPropertyList>(playlist.Get(), IID_IAIMPPropertyList);
-                    if (isNew && props) {
-                        // AIMP groups by folder by default, which puts every stream under "Radio".
-                        props->SetValueAsInt32(AIMP_PLAYLIST_PROPID_GROUPPING_OVERRIDEN, 1);
-                        SetPropertyString(core_.Get(), props.Get(), AIMP_PLAYLIST_PROPID_GROUPPING_TEMPLATE, L"%Album");
-                    }
-                }
-            }
+            playlist = PlaylistByName(core_.Get(), manager.Get(), serverPlaylist.name.empty() ? serverPlaylist.id : serverPlaylist.name, taken, &isNew);
         }
         if (!playlist) {
             continue; // the user closed it: do not bring it back uninvited
@@ -464,38 +527,146 @@ void AimpSubsonicPlugin::SyncPlaylists(bool createMissing, int* created, int* up
         }
 
         // Only the songs the index knows can be written, so only those are compared.
-        std::vector<std::wstring> songIds;
-        for (const auto& songId : serverPlaylist.songIds) {
-            if (index->FindTrack(songId)) {
-                songIds.push_back(songId);
-            }
+        const auto tracks = FindTracks(*index, serverPlaylist.songIds);
+        if (isNew || PlaylistFiles(playlist.Get()) != (tracks | std::views::transform([](const TrackInfo* track) {
+                return PlaylistBridge::TrackUri(*track); }) | std::ranges::to<std::vector>())) {
+            FillPlaylist(core_.Get(), playlist.Get(), tracks);
+            ++*(isNew ? created : updated);
         }
-        if (isNew || PlaylistSongIds(playlist.Get()) != songIds) {
-            if (const auto list = Create<IAIMPObjectList>(core_.Get(), IID_IAIMPObjectList)) {
-                for (const auto& songId : songIds) {
-                    if (const auto info = Create<IAIMPFileInfo>(core_.Get(), IID_IAIMPFileInfo)) {
-                        PlaylistBridge::SetFileInfo(core_.Get(), info.Get(), client_->BuildStreamUrl(songId), *index->FindTrack(songId));
-                        list->Add(info.Get());
-                    }
-                }
-                playlist->BeginUpdate();
-                playlist->DeleteAll();
-                if (list->GetCount() > 0) {
-                    playlist->AddList(list.Get(), AIMP_PLAYLIST_ADD_FLAGS_NOCHECKFORMAT | AIMP_PLAYLIST_ADD_FLAGS_FILEINFO, -1);
-                }
-                playlist->EndUpdate();
-                ++*(isNew ? created : updated);
-            }
-        }
-        const std::wstring aimpId = PropertyString(
-            As<IAIMPPropertyList>(playlist.Get(), IID_IAIMPPropertyList).Get(), AIMP_PLAYLIST_PROPID_ID);
+        const std::wstring aimpId = PlaylistId(playlist.Get());
         if (!aimpId.empty()) {
             links[serverPlaylist.id] = aimpId;
+            done.insert(aimpId);
+            taken.insert(aimpId);
         }
     }
     if (links != savedLinks) {
         SavePlaylistLinks(linksPath, links);
     }
+}
+
+void AimpSubsonicPlugin::SendPlays() {
+    if (client_ && config_.scrobble) {
+        worker_.Post([this, client = client_] {
+            plays_.Send([&](const std::wstring& songId, long long playedAt) { return client->Scrobble(songId, playedAt); });
+        });
+    }
+}
+
+void AimpSubsonicPlugin::RateTrack(const std::wstring& songId, int rating) {
+    {
+        std::lock_guard lock(ratingsMutex_);
+        ratings_.emplace_back(songId, rating);
+    }
+    // AIMP rates a selection track by track: whatever has gathered by the time the worker comes goes in one round.
+    worker_.Post([this, client = currentClient_.load()] {
+        std::vector<std::pair<std::wstring, int>> ratings;
+        {
+            std::lock_guard lock(ratingsMutex_);
+            ratings.swap(ratings_);
+        }
+        if (ratings.empty() || !client) {
+            return;
+        }
+        auto index = std::make_shared<LibraryIndex>(*store_.Get());
+        SubsonicClient::Result<void> result;
+        for (const auto& [id, value] : ratings) {
+            result = client->SetRating(id, value);
+            if (!result) {
+                break;
+            }
+            index->SetRating(id, value);
+        }
+        store_.Publish(std::move(index), client->MetadataCacheKey());
+        RunOnMainThread([this, result] {
+            musicLibrary_->NotifyChanged();
+            if (!result) {
+                ShowPluginMessage(std::wstring(Tr(L"The rating was not saved on the server.", L"Оценка не сохранена на сервере.", L"评分未保存到服务器。")) +
+                    L"\r\n" + result.error());
+            }
+        });
+    });
+}
+
+void AimpSubsonicPlugin::TakeQueue() {
+    if (!client_) {
+        return OpenSettings();
+    }
+    worker_.Post([this, client = client_] {
+        const auto queue = client->GetPlayQueue();
+        RunOnMainThread([this, queue] {
+            const LibraryIndexPtr index = store_.Get();
+            const auto manager = As<IAIMPServicePlaylistManager>(core_.Get(), IID_IAIMPServicePlaylistManager);
+            const auto player = As<IAIMPServicePlayer2>(core_.Get(), IID_IAIMPServicePlayer2);
+            const auto tracks = queue ? FindTracks(*index, queue->songIds) : std::vector<const TrackInfo*>();
+            if (tracks.empty() || !manager || !player) {
+                ShowPluginMessage(!queue ? queue.error()
+                    : queue->songIds.empty() ? Tr(L"There is no queue on the server yet.", L"На сервере пока нет очереди.", L"服务器上还没有播放队列。")
+                    : Tr(L"The queue holds tracks that are new to AIMP: refresh the library first.",
+                        L"В очереди треки, которых ещё нет в медиатеке: сначала обновите её.", L"队列中的曲目尚未在音乐库中：请先刷新音乐库。"));
+                return;
+            }
+            bool isNew = false;
+            const auto playlist = PlaylistByName(core_.Get(), manager.Get(), Tr(L"Queue from the server", L"Очередь с сервера", L"服务器播放队列"), {}, &isNew);
+            if (!playlist) {
+                return;
+            }
+            FillPlaylist(core_.Get(), playlist.Get(), tracks);
+            const auto current = std::ranges::find(tracks, queue->current, &TrackInfo::id);
+            ComPtr<IAIMPPlaylistItem> item;
+            if (SUCCEEDED(playlist->GetItem(current == tracks.end() ? 0 : static_cast<int>(current - tracks.begin()), IID_IAIMPPlaylistItem, &item)) && item) {
+                manager->SetActivePlaylist(playlist.Get());
+                player->Play2(item.Get(), current == tracks.end() ? 0.0f : queue->positionMs / 1000.0f, 0);
+            }
+        });
+    });
+}
+
+void AimpSubsonicPlugin::SendQueue() {
+    if (!client_) {
+        return OpenSettings();
+    }
+    // From the playing track on: what has been heard is of no use to the next device.
+    // ponytail: as many tracks as fit into the 8 KB request line every web server takes, about 250
+    PlayQueue queue;
+    const auto player = As<IAIMPServicePlayer>(core_.Get(), IID_IAIMPServicePlayer);
+    ComPtr<IAIMPPlaylistItem> playing;
+    ComPtr<IAIMPPlaylist> playlist;
+    double position = 0.0;
+    if (player && SUCCEEDED(player->GetPlaylistItem(&playing)) && playing &&
+        SUCCEEDED(playing->GetValueAsObject(AIMP_PLAYLISTITEM_PROPID_PLAYLIST, IID_IAIMPPlaylist, reinterpret_cast<void**>(playlist.GetAddressOf()))) && playlist) {
+        int index = 0;
+        size_t length = 0;
+        playing->GetValueAsInt32(AIMP_PLAYLISTITEM_PROPID_INDEX, &index);
+        player->GetPosition(&position);
+        for (int i = index; i < playlist->GetItemCount() && length < 7000; ++i) {
+            ComPtr<IAIMPPlaylistItem> item;
+            if (SUCCEEDED(playlist->GetItem(i, IID_IAIMPPlaylistItem, &item)) && item) {
+                const std::wstring songId = PlaylistBridge::ExtractSubsonicSongId(PropertyString(item.Get(), AIMP_PLAYLISTITEM_PROPID_FILENAME));
+                if (songId.empty() && i == index) {
+                    break; // a local file is playing
+                }
+                if (!songId.empty()) {
+                    queue.songIds.push_back(songId);
+                    length += UrlEncode(songId).size() + 4; // "&id="
+                }
+            }
+        }
+    }
+    if (queue.songIds.empty()) {
+        ShowPluginMessage(Tr(L"Play a Subsonic track first: the queue starts with it.",
+            L"Сначала включите трек Subsonic: очередь начнётся с него.", L"请先播放 Subsonic 曲目：队列从它开始。"));
+        return;
+    }
+    queue.current = queue.songIds.front();
+    queue.positionMs = static_cast<long long>(position * 1000);
+    worker_.Post([this, client = client_, queue] {
+        const auto result = client->SavePlayQueue(queue);
+        RunOnMainThread([result, count = queue.songIds.size()] {
+            ShowPluginMessage(result ? std::wstring(Tr(L"The queue is on the server. Tracks: ", L"Очередь передана на сервер. Треков: ", L"队列已发送到服务器。曲目：")) +
+                std::to_wstring(count) + L"." : result.error());
+        });
+    });
 }
 
 void AimpSubsonicPlugin::OpenSettings() {
@@ -556,6 +727,10 @@ void AimpSubsonicPlugin::RegisterMenu() {
             addItem(submenu.Get(), id + L".import_playlists",
                 Tr(L"Import server playlists", L"Импортировать плейлисты сервера", L"导入服务器播放列表"),
                 [this] { RefreshLibrary(RefreshReason::ImportPlaylists); });
+            addItem(submenu.Get(), id + L".take_queue",
+                Tr(L"Continue from another device", L"Продолжить с другого устройства", L"从其他设备继续播放"), [this] { TakeQueue(); });
+            addItem(submenu.Get(), id + L".send_queue",
+                Tr(L"Hand the queue over to the server", L"Передать очередь на сервер", L"将队列发送到服务器"), [this] { SendQueue(); });
             addItem(submenu.Get(), id + L".settings",
                 Tr(L"Settings", L"Настройки", L"设置"), [this] { OpenSettings(); });
             if (auto update = addItem(submenu.Get(), id + L".update", L"", [this] { InstallUpdate(); }, false)) {
@@ -663,98 +838,6 @@ void AimpSubsonicPlugin::RunOnMainThread(std::function<void()> action) {
         }
     }));
     threads_->ExecuteInMainThread(task.Get(), 0);
-}
-
-void SubsonicAlbumArtProvider::SetClient(std::shared_ptr<SubsonicClient> client) {
-    std::lock_guard lock(mutex_);
-    client_ = std::move(client);
-}
-
-HRESULT WINAPI SubsonicAlbumArtProvider::Get(IAIMPFileInfo* FileInfo, IAIMPAlbumArtRequest* Request, IAIMPImageContainer** Image) try {
-    if (!Image) {
-        return E_POINTER;
-    }
-    *Image = nullptr;
-    return GetForSong(PlaylistBridge::ExtractSubsonicSongId(FileInfo), Request, Image);
-} catch (...) {
-    LogCurrentException("SubsonicAlbumArtProvider::Get");
-    return E_FAIL;
-}
-
-HRESULT SubsonicAlbumArtProvider::GetForSong(const std::wstring& songId, IAIMPAlbumArtRequest* Request, IAIMPImageContainer** Image) {
-    if (songId.empty()) {
-        return E_FAIL;
-    }
-    const LibraryIndexPtr index = store_->Get();
-    const TrackInfo* track = index->FindTrack(songId);
-    if (!track) {
-        return E_FAIL;
-    }
-    // One cover per album: Navidrome gives every track its own cover id, which would
-    // download the same picture once per track.
-    const AlbumInfo* album = index->FindAlbum(track->albumId);
-    const std::wstring coverId = album && !album->coverArt.empty() ? album->coverArt
-        : !track->coverArt.empty() ? track->coverArt : track->albumId;
-    if (coverId.empty()) {
-        return E_FAIL;
-    }
-
-    const auto cacheKey = MakeAimpString(core_.Get(), L"aimp-subsonic-cover:" + coverId);
-    HRESULT hr = E_FAIL;
-    if (Request && cacheKey && SUCCEEDED(Request->CacheGet(cacheKey.Get(), Image)) && *Image) {
-        hr = S_OK;
-    } else {
-        const auto path = DataDirectory() / L"cache" / L"covers" / (Md5Hex(coverId) + L".img");
-        hr = LoadImage(path, Image);
-        if (FAILED(hr)) {
-            std::shared_ptr<SubsonicClient> client;
-            {
-                std::lock_guard lock(mutex_);
-                client = client_;
-            }
-            // One download at a time; a second request for the same cover finds the file.
-            std::lock_guard download(downloadMutex_);
-            hr = LoadImage(path, Image);
-            if (FAILED(hr) && client && client->DownloadCoverArt(coverId, path)) {
-                hr = LoadImage(path, Image);
-            }
-        }
-        if (SUCCEEDED(hr) && Request && cacheKey) {
-            Request->CachePut(cacheKey.Get(), Image);
-        }
-    }
-    return hr;
-}
-
-HRESULT SubsonicAlbumArtProvider::LoadImage(const std::filesystem::path& path, IAIMPImageContainer** image) const {
-    const std::string bytes = ReadFile(path);
-    if (bytes.empty()) {
-        return E_FAIL;
-    }
-    auto container = Create<IAIMPImageContainer>(core_.Get(), IID_IAIMPImageContainer);
-    if (!container || FAILED(container->SetDataSize(static_cast<DWORD>(bytes.size()))) || !container->GetData()) {
-        return E_FAIL;
-    }
-    std::copy(bytes.begin(), bytes.end(), container->GetData());
-    *image = container.Detach();
-    return S_OK;
-}
-
-HRESULT WINAPI SubsonicFileInfoProvider::GetFileInfo(IAIMPString* FileURI, IAIMPFileInfo* Info) try {
-    if (!FileURI || !Info) {
-        return E_POINTER;
-    }
-    const std::wstring uri = FromAimpString(FileURI);
-    const std::wstring songId = PlaylistBridge::ExtractSubsonicSongId(uri);
-    if (songId.empty()) {
-        return E_FAIL;
-    }
-    const LibraryIndexPtr index = store_->Get();
-    const TrackInfo* track = index->FindTrack(songId);
-    return track ? PlaylistBridge::SetFileInfo(core_.Get(), Info, uri, *track) : E_FAIL;
-} catch (...) {
-    LogCurrentException("SubsonicFileInfoProvider::GetFileInfo");
-    return E_FAIL;
 }
 
 HMODULE g_moduleHandle = nullptr;
